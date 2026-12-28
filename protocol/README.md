@@ -20,9 +20,11 @@ to 60 KiB in Java and frames to 64 KiB in Rust. The sidecar returns an error for
   password-session vaults restore unchanged.
   The sidecar auto-restores the saved session at startup.
 - `auth.loginPassword` `{server, username, password}` → password sign-in.
-- `auth.oauthStart` `{server, redirectUri}` → discover the homeserver and MAS metadata, register an
-  OAuth client, and return `{flowId, url}`. `server` may be a Matrix server name, homeserver URL,
-  or `mas.<domain>` (normalized to `<domain>` for discovery). `redirectUri` must be an HTTP loopback
+- `auth.oauthStart` `{server, redirectUri, homeserver?}` → discover the homeserver and MAS metadata,
+  register an OAuth client, and return `{flowId, url}`. `server` may be a Matrix server name,
+  homeserver URL, or `mas.<domain>` (normalized to `<domain>` for discovery). When the optional
+  discovered `homeserver` HTTPS URL is provided, it is used directly for homeserver OAuth metadata
+  discovery instead of re-discovering from the server name. `redirectUri` must be an HTTP loopback
   URL.
 - `auth.oauthFinish` `{flowId, callbackUrl}` → validate the loopback callback, finish the
   authorization-code/PKCE exchange, persist the OAuth session client ID and tokens, and start sync.

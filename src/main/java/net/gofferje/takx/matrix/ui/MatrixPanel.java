@@ -1,6 +1,7 @@
 package net.gofferje.takx.matrix.ui;
 
 import net.gofferje.takx.matrix.MatrixWorkspaceController;
+import net.gofferje.takx.matrix.model.DiscoveredServer;
 import net.gofferje.takx.matrix.model.LiveLocationShare;
 import net.gofferje.takx.matrix.model.LocationFix;
 import net.gofferje.takx.matrix.model.MapSharePayload;
@@ -17,9 +18,11 @@ import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
+import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListModel;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
@@ -91,7 +94,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.ENGLISH);
     private static final DateTimeFormatter SHORT_DATE =
         DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH).withZone(ZoneId.systemDefault());
-    private static final int BUBBLE_WIDTH = 420;
+    private static final int BUBBLE_WIDTH = 360;
     private static final int NOTICE_TIMEOUT_MS = 5_000;
 
     private final UiPalette palette = UiPalette.current();
@@ -112,6 +115,8 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private final JTextField oauthServer = new JTextField(18);
     private final JButton oauthSignIn = new JButton("Sign in with browser");
     private final JButton oauthCancel = new JButton("Cancel sign-in");
+    private final JComboBox<DiscoveredServer> serverCombo = new JComboBox<>();
+    private final JButton refreshServersButton = new JButton("Refresh");
 
     private final JLabel lockedAccount = new JLabel(" ");
     private final JButton retryUnlockButton = new JButton("Try again");
@@ -135,7 +140,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private final JButton olderButton = new JButton("Load older");
     private final JPanel timelinePanel = new JPanel();
     private final JScrollPane timelineScroll = new JScrollPane(timelinePanel);
-    private final JTextArea composer = new JTextArea(2, 32);
+    private final JTextArea composer = new JTextArea(2, 16);
     private final JButton attachButton = new JButton("Attach");
     private final JToggleButton locationButton = new JToggleButton("Location: Off");
     private final JButton sendButton = new JButton("Send");
@@ -171,6 +176,11 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private boolean reachedStart;
     private boolean selectedRoomLocationAllowed;
     private MatrixSettings settings = MatrixSettings.DEFAULTS;
+    private List<DiscoveredServer> discoveredServers = List.of();
+    private DiscoveredServer selectedDiscoveredServer;
+    private Runnable serverDiscoveryAction;
+    private boolean updatingServerSelection;
+    private boolean discoveryInitialized;
     private String currentCard = CARD_STARTUP;
 
     private record RoomListSnapshot(List<RoomSummary> rooms, String connection)
@@ -194,9 +204,16 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         add(lockedCard, CARD_LOCKED);
         add(workspaceCard, CARD_WORKSPACE);
         showCard(CARD_STARTUP);
-        setPreferredSize(new Dimension(900, 620));
+        setPreferredSize(new Dimension(760, 560));
+        setMinimumSize(new Dimension(300, 260));
         updateLocationVisibility();
         refreshComposerState();
+    }
+
+    @Override
+    public Dimension getMinimumSize()
+    {
+        return new Dimension(300, 260);
     }
 
     String currentCardName()
@@ -224,6 +241,117 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         {
             oauthServer.setText(oauthServerDefault);
         }
+        discoveryInitialized = false;
+    }
+
+    public void setServerDiscoveryAction(Runnable action)
+    {
+        serverDiscoveryAction = action;
+    }
+
+    public void refreshDiscoveredServers()
+    {
+        if (serverDiscoveryAction != null)
+        {
+            serverDiscoveryAction.run();
+        }
+    }
+
+    public void setDiscoveredServers(List<DiscoveredServer> servers)
+    {
+        List<DiscoveredServer> safe = servers == null ? List.of() : List.copyOf(servers);
+        discoveredServers = safe;
+        updatingServerSelection = true;
+        try
+        {
+            serverCombo.setModel(new DefaultComboBoxModel<>(safe.toArray(new DiscoveredServer[0])));
+            if (safe.isEmpty())
+            {
+                selectedDiscoveredServer = null;
+                return;
+            }
+            DiscoveredServer target = null;
+            if (!discoveryInitialized)
+            {
+                target = safe.get(0);
+                discoveryInitialized = true;
+            }
+            else if (selectedDiscoveredServer != null)
+            {
+                for (DiscoveredServer server : safe)
+                {
+                    if (Objects.equals(server.takHost(), selectedDiscoveredServer.takHost())
+                        && Objects.equals(server.homeserverUrl(), selectedDiscoveredServer.homeserverUrl()))
+                    {
+                        target = server;
+                        break;
+                    }
+                }
+            }
+            if (target != null)
+            {
+                serverCombo.setSelectedItem(target);
+                applyDiscoveredServer(target);
+            }
+        }
+        finally
+        {
+            updatingServerSelection = false;
+        }
+    }
+
+    private void applyDiscoveredServer(DiscoveredServer server)
+    {
+        if (server == null)
+        {
+            return;
+        }
+        selectedDiscoveredServer = server;
+        passwordServer.setText(server.passwordDefault());
+        oauthServer.setText(server.oauthDefault());
+    }
+
+    private String oauthHomeserverHint()
+    {
+        DiscoveredServer server = selectedDiscoveredServer;
+        if (server == null || server.homeserverUrl() == null)
+        {
+            return null;
+        }
+        String text = oauthServer.getText() == null ? "" : oauthServer.getText().trim();
+        if (text.isEmpty())
+        {
+            return null;
+        }
+        if (sameUrl(text, server.oauthIssuer())
+            || sameUrl(text, server.homeserverUrl())
+            || sameUrl(text, server.oauthDefault())
+            || text.equals(server.domain())
+            || text.equals(server.homeserverHost())
+            || text.equals("mas." + server.domain()))
+        {
+            return server.homeserverUrl();
+        }
+        return null;
+    }
+
+    private static boolean sameUrl(String left, String right)
+    {
+        if (left == null || right == null)
+        {
+            return false;
+        }
+        String a = left.trim();
+        String b = right.trim();
+        while (a.endsWith("/"))
+        {
+            a = a.substring(0, a.length() - 1);
+        }
+        while (b.endsWith("/"))
+        {
+            b = b.substring(0, b.length() - 1);
+        }
+        return a.equalsIgnoreCase(b);
     }
 
     String connectServerText()
@@ -271,20 +399,55 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         card.setBorder(BorderFactory.createCompoundBorder(
             BorderFactory.createLineBorder(palette.border),
             BorderFactory.createEmptyBorder(24, 24, 20, 24)));
-        card.setPreferredSize(new Dimension(390, 450));
+        card.setPreferredSize(new Dimension(400, 510));
 
-        JPanel heading = new JPanel();
-        heading.setOpaque(false);
-        heading.setLayout(new BoxLayout(heading, BoxLayout.Y_AXIS));
+        JPanel top = new JPanel();
+        top.setOpaque(false);
+        top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
         JLabel title = new JLabel("Matrix");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 28f));
         title.setForeground(palette.text);
         JLabel subtitle = new JLabel("Sign in to your encrypted Matrix account");
         subtitle.setForeground(palette.muted);
-        heading.add(title);
-        heading.add(Box.createVerticalStrut(4));
-        heading.add(subtitle);
-        card.add(heading, BorderLayout.NORTH);
+        top.add(title);
+        top.add(Box.createVerticalStrut(4));
+        top.add(subtitle);
+        top.add(Box.createVerticalStrut(10));
+        JLabel serversLabel = new JLabel("TAK servers");
+        serversLabel.setForeground(palette.muted);
+        serversLabel.setFont(serversLabel.getFont().deriveFont(11f));
+        serversLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        top.add(serversLabel);
+        top.add(Box.createVerticalStrut(3));
+        serverCombo.setBackground(palette.surface);
+        serverCombo.setForeground(palette.text);
+        serverCombo.setPrototypeDisplayValue(new DiscoveredServer(
+            "", "example.org", "https://matrix.example.org/", "https://mas.example.org/"));
+        serverCombo.setToolTipText(
+            "Matrix homeserver and MAS discovered from the configured TAK servers");
+        serverCombo.addActionListener(event ->
+        {
+            if (!updatingServerSelection)
+            {
+                Object selected = serverCombo.getSelectedItem();
+                if (selected instanceof DiscoveredServer server)
+                {
+                    applyDiscoveredServer(server);
+                }
+            }
+        });
+        UiPalette.styleSecondaryButton(refreshServersButton, palette);
+        refreshServersButton.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
+        refreshServersButton.setToolTipText("Probe configured TAK servers again");
+        refreshServersButton.addActionListener(event -> refreshDiscoveredServers());
+        JPanel serverRow = new JPanel(new BorderLayout(6, 0));
+        serverRow.setOpaque(false);
+        serverRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        serverRow.add(serverCombo, BorderLayout.CENTER);
+        serverRow.add(refreshServersButton, BorderLayout.EAST);
+        serverRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
+        top.add(serverRow);
+        card.add(top, BorderLayout.NORTH);
 
         JTabbedPane tabs = new JTabbedPane();
         tabs.setBackground(palette.surface);
@@ -329,7 +492,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         int row = 0;
         addRow(form, row++, "Server or MAS address", oauthServer);
         oauthServer.setToolTipText(
-            "Matrix server name, homeserver URL, or MAS address such as mas.example.org");
+            "Matrix server name, homeserver URL, or MAS issuer URL");
         JLabel hint = new JLabel(
             "<html><body style='width: 220px'>Opens your Matrix authentication provider in the "
                 + "system web browser. No password is entered in TAKX.</body></html>");
@@ -424,7 +587,8 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     {
         JPanel sidebar = new JPanel(new BorderLayout(0, 8));
         sidebar.setBackground(palette.sidebar);
-        sidebar.setPreferredSize(new Dimension(300, 100));
+        sidebar.setPreferredSize(new Dimension(260, 100));
+        sidebar.setMinimumSize(new Dimension(180, 100));
         sidebar.setBorder(BorderFactory.createCompoundBorder(
             BorderFactory.createMatteBorder(0, 0, 0, 1, palette.border),
             BorderFactory.createEmptyBorder(12, 10, 10, 10)));
@@ -816,7 +980,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             setNotice("Enter your Matrix server or MAS address");
             return;
         }
-        controller.loginOAuth(server);
+        controller.loginOAuth(server, oauthHomeserverHint());
     }
 
     private void setOAuthWaiting(boolean waiting)
@@ -2002,6 +2166,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         text.setSize(new Dimension(width, Short.MAX_VALUE));
         Dimension preferred = text.getPreferredSize();
         text.setPreferredSize(new Dimension(width, Math.max(18, preferred.height)));
+        text.setMinimumSize(new Dimension(30, 18));
         return text;
     }
 

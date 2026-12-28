@@ -1,6 +1,7 @@
 package net.gofferje.takx.matrix.ui;
 
 import net.gofferje.takx.matrix.MatrixWorkspaceController;
+import net.gofferje.takx.matrix.model.DiscoveredServer;
 import net.gofferje.takx.matrix.model.RoomSummary;
 import net.gofferje.takx.matrix.model.SecurityStatus;
 import net.gofferje.takx.matrix.model.SessionStatus;
@@ -35,6 +36,7 @@ class MatrixPanelTest
             {
                 MatrixPanel panel = new MatrixPanel();
                 assertThat(panel.currentCardName()).isEqualTo("startup");
+                assertThat(panel.getMinimumSize().width).isLessThanOrEqualTo(320);
                 panel.setSize(800, 600);
                 CardLayout cards = (CardLayout) panel.getLayout();
                 for (String card : new String[] {"startup", "login", "locked", "workspace"})
@@ -73,6 +75,15 @@ class MatrixPanelTest
                 panel.setServerDefaults("example.org", "mas.example.org");
                 assertThat(panel.connectServerText()).isEqualTo("example.org");
                 assertThat(panel.oauthServerText()).isEqualTo("mas.example.org");
+                panel.setDiscoveredServers(List.of(
+                    new DiscoveredServer(
+                        "tak.gofferje.net", "gofferje.net",
+                        "https://matrix.gofferje.net/", "https://mas.gofferje.net/"),
+                    new DiscoveredServer(
+                        "meritak.fi", "meritak.fi",
+                        "https://matrix.meritak.fi/", null)));
+                assertThat(panel.connectServerText()).isEqualTo("https://matrix.gofferje.net/");
+                assertThat(panel.oauthServerText()).isEqualTo("https://mas.gofferje.net/");
                 panel.onSettings(new MatrixSettings(OpenDefenceMode.OFF, true));
                 hiddenOff.set(!panel.locationToggleVisible());
                 panel.onSettings(new MatrixSettings(OpenDefenceMode.SEND_ONLY, true));

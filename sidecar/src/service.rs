@@ -196,6 +196,8 @@ struct LoginPasswordParams {
 struct OAuthStartParams {
     server: String,
     redirect_uri: String,
+    #[serde(default)]
+    homeserver: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -557,7 +559,16 @@ impl AppState {
     async fn oauth_start(&self, params: OAuthStartParams) -> Result<Value, AppError> {
         validate_server(&params.server)?;
         let redirect_uri = validate_loopback_redirect(&params.redirect_uri)?;
-        let server = normalize_oauth_server(&params.server)?;
+        let homeserver = params
+            .homeserver
+            .as_deref()
+            .map(validate_oauth_homeserver)
+            .transpose()?;
+        let server = if homeserver.is_some() {
+            params.server.trim().to_owned()
+        } else {
+            normalize_oauth_server(&params.server)?
+        };
         let mut inner = self.inner.lock().await;
         if inner.session.is_some() || inner.metadata()?.is_some() {
             return Err(AppError::AlreadyConfigured);
@@ -572,7 +583,16 @@ impl AppState {
         let account_dir = inner.account_dir();
         let cache_dir = inner.cache_dir();
         let material = VaultMaterial::generate();
-        match perform_oauth_start(&server, redirect_uri, &account_dir, &cache_dir, material).await {
+        match perform_oauth_start(
+            &server,
+            homeserver.as_deref(),
+            redirect_uri,
+            &account_dir,
+            &cache_dir,
+            material,
+        )
+        .await
+        {
             Ok((pending, url)) => {
                 let flow_id = pending.flow_id.clone();
                 inner.pending_oauth = Some(pending);
@@ -2061,18 +2081,17 @@ async fn perform_password_login(
 
 async fn perform_oauth_start(
     server: &str,
+    homeserver: Option<&str>,
     redirect_uri: Url,
     account_dir: &Path,
     cache_dir: &Path,
     material: VaultMaterial,
 ) -> Result<(PendingOAuth, String), AppError> {
-    let client = build_client(
-        ClientTarget::ServerOrUrl(server),
-        account_dir,
-        cache_dir,
-        &material.store_key,
-    )
-    .await?;
+    let target = match homeserver {
+        Some(url) => ClientTarget::Homeserver(url),
+        None => ClientTarget::ServerOrUrl(server),
+    };
+    let client = build_client(target, account_dir, cache_dir, &material.store_key).await?;
     let client_uri = Url::parse(CLIENT_URI)
         .map_err(|_| AppError::Auth("OAuth client URI is invalid".to_owned()))?;
     let metadata = Raw::new(&ClientMetadata::new(
@@ -2514,6 +2533,17 @@ fn parse_params<T: DeserializeOwned>(params: Option<Value>) -> Result<T, AppErro
 
 fn validate_server(value: &str) -> Result<(), AppError> {
     validate_identifier(value, "server")
+}
+
+fn validate_oauth_homeserver(value: &str) -> Result<String, AppError> {
+    let trimmed = value.trim();
+    validate_identifier(trimmed, "homeserver")?;
+    if !trimmed.starts_with("https://") {
+        return Err(AppError::InvalidParams(
+            "Homeserver URL must use HTTPS".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn validate_loopback_redirect(value: &str) -> Result<Url, AppError> {
@@ -3384,6 +3414,12 @@ mod tests {
         assert!(validate_loopback_redirect("http://example.org:43210/callback").is_err());
         assert!(validate_loopback_redirect("http://127.0.0.1:43210/callback?x=1").is_err());
         assert!(validate_loopback_redirect("http://127.0.0.1/callback").is_err());
+        assert_eq!(
+            validate_oauth_homeserver("https://matrix.meritak.fi/").unwrap(),
+            "https://matrix.meritak.fi/"
+        );
+        assert!(validate_oauth_homeserver("http://matrix.meritak.fi/").is_err());
+        assert!(validate_oauth_homeserver("https://matrix.meritak.fi/ bad").is_err());
     }
 
     #[test]

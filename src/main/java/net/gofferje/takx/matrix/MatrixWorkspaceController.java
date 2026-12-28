@@ -370,6 +370,11 @@ public final class MatrixWorkspaceController implements AutoCloseable
 
     public void loginOAuth(String server)
     {
+        loginOAuth(server, null);
+    }
+
+    public void loginOAuth(String server, String homeserver)
+    {
         if (closed.get())
         {
             return;
@@ -379,6 +384,8 @@ public final class MatrixWorkspaceController implements AutoCloseable
             publishNotice("Enter your Matrix server or MAS address");
             return;
         }
+        String serverText = server.trim();
+        String homeserverText = homeserver == null || homeserver.isBlank() ? null : homeserver.trim();
         executor.execute(() ->
         {
             if (oauthServer != null || oauthFlowId != null)
@@ -392,8 +399,12 @@ public final class MatrixWorkspaceController implements AutoCloseable
             {
                 callbackServer = OAuthCallbackServer.start(this::onOAuthCallback);
                 ObjectNode params = mapper.createObjectNode();
-                params.put("server", server.trim());
+                params.put("server", serverText);
                 params.put("redirectUri", callbackServer.redirectUri());
+                if (homeserverText != null)
+                {
+                    params.put("homeserver", homeserverText);
+                }
                 JsonNode result = request("auth.oauthStart", params, AUTH_TIMEOUT);
                 startedFlowId = result.path("flowId").asText("");
                 String url = result.path("url").asText("");

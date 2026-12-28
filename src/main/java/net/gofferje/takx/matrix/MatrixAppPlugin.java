@@ -398,6 +398,7 @@ public class MatrixAppPlugin extends AAppPlugin
         newPanel.setServerDefaults(
             TakServerDefaults.connectDefault(domain),
             TakServerDefaults.oauthDefault(domain));
+        newPanel.setServerDiscoveryAction(() -> startServerDiscovery(newPanel));
         newPanel.setMapImportHandler(this::requestImportMapItem);
         newPanel.setLocationProvider(this::currentUserLocation);
         newPanel.setLocationActionHandler(this::showLocationOnMap);
@@ -422,6 +423,7 @@ public class MatrixAppPlugin extends AAppPlugin
         }
         panel = newPanel;
         controller = newController;
+        startServerDiscovery(newPanel);
 
         IUISpaceManager uiSpaceManager = delegate.getUISpaceManager();
         if (uiSpaceManager != null)
@@ -453,6 +455,23 @@ public class MatrixAppPlugin extends AAppPlugin
             throw new IOException("Could not create Matrix data directory");
         }
         return root.toPath();
+    }
+
+    private void startServerDiscovery(MatrixPanel target)
+    {
+        List<String> hosts = TakServerDefaults.configuredHosts(takServerConnectionManager);
+        if (hosts.isEmpty())
+        {
+            return;
+        }
+        MatrixServerDiscovery.discoverAsync(hosts, mapper, servers ->
+            SwingUtilities.invokeLater(() ->
+            {
+                if (panel == target)
+                {
+                    target.setDiscoveredServers(servers);
+                }
+            }));
     }
 
     private void registerPid(long pid)

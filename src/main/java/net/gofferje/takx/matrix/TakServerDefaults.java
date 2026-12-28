@@ -4,8 +4,12 @@ import gov.tak.api.comms.takserver.ITakServerConnection;
 import gov.tak.api.comms.takserver.ITakServerConnectionManager;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /** Derives login defaults from configured TAK servers, with no hard-coded deployment. */
 public final class TakServerDefaults
@@ -41,6 +45,40 @@ public final class TakServerDefaults
         {
             return null;
         }
+        for (String host : hosts(connections))
+        {
+            String domain = domainFromHost(host);
+            if (domain != null)
+            {
+                return domain;
+            }
+        }
+        return null;
+    }
+
+    public static List<String> configuredHosts(ITakServerConnectionManager manager)
+    {
+        if (manager == null)
+        {
+            return List.of();
+        }
+        try
+        {
+            return hosts(manager.getTakServerConnections());
+        }
+        catch (RuntimeException e)
+        {
+            return List.of();
+        }
+    }
+
+    private static List<String> hosts(Collection<? extends ITakServerConnection> connections)
+    {
+        if (connections == null)
+        {
+            return List.of();
+        }
+        Set<String> hosts = new LinkedHashSet<>();
         for (ITakServerConnection connection : connections)
         {
             if (connection == null)
@@ -52,17 +90,17 @@ public final class TakServerDefaults
             {
                 uri = connection.getConnectionConfig().getUri();
             }
-            if (uri == null)
+            if (uri == null || uri.getHost() == null)
             {
                 continue;
             }
-            String domain = domainFromHost(uri.getHost());
-            if (domain != null)
+            String host = uri.getHost().trim().toLowerCase(Locale.ROOT);
+            if (domainFromHost(host) != null)
             {
-                return domain;
+                hosts.add(host);
             }
         }
-        return null;
+        return new ArrayList<>(hosts);
     }
 
     public static String domainFromHost(String host)

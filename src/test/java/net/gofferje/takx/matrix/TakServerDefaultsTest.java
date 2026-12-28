@@ -43,4 +43,21 @@ class TakServerDefaultsTest
         assertThat(TakServerDefaults.firstDomain(List.of(invalid, valid))).isEqualTo("gofferje.net");
         assertThat(TakServerDefaults.firstDomain(List.of())).isNull();
     }
+
+    @Test
+    void configuredHostsPreservesOrderAndSkipsInvalidHosts()
+    {
+        gov.tak.api.comms.takserver.ITakServerConnectionManager manager =
+            mock(gov.tak.api.comms.takserver.ITakServerConnectionManager.class);
+        ITakServerConnection first = mock(ITakServerConnection.class);
+        ITakServerConnection second = mock(ITakServerConnection.class);
+        ITakServerConnection duplicate = mock(ITakServerConnection.class);
+        when(first.getUri()).thenReturn(URI.create("ssl://tak.gofferje.net:8089"));
+        when(second.getUri()).thenReturn(URI.create("ssl://meritak.fi:8089"));
+        when(duplicate.getUri()).thenReturn(URI.create("ssl://tak.gofferje.net:8089"));
+        org.mockito.Mockito.doReturn(List.of(first, second, duplicate))
+            .when(manager).getTakServerConnections();
+        assertThat(TakServerDefaults.configuredHosts(manager))
+            .containsExactly("tak.gofferje.net", "meritak.fi");
+    }
 }
