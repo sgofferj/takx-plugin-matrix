@@ -53,10 +53,12 @@ data directory and refuses to start a second writer for the same account.
 - `room.timeline` `{roomId}` → return plain-text timeline entries and send states, plus media
   metadata (`file_name`, `mime_type`, `media_size`, `media_available`) for image/file/audio/video
   messages, `cot_available` for `m.location` messages carrying a size-valid
-  `fi.opendefence.cot` extension, and optional `location_lat/location_lon/location_accuracy/
+  `fi.opendefence.cot` extension, optional `location_lat/location_lon/location_accuracy/
   location_ts` parsed from `fi.opendefence.location` (the trailing `📍` fallback line is stripped
-  from displayed body text). Raw CoT is deliberately not included in timeline snapshots to stay
-  within the 64 KiB frame limit.
+  from displayed body text), and `reactions: [{key, count, own}]` aggregated from Matrix reactions.
+  Membership and profile events carry exact change text (for example “Alice … joined the room”,
+  “changed display name from … to …”). Raw CoT is deliberately not included in timeline snapshots
+  to stay within the 64 KiB frame limit.
 - `room.paginate` `{roomId, count?}` → load an older timeline page.
 - `room.sendText` `{roomId, text, location?}` → queue a plain-text message through the SDK send
   queue. Optional `location` is `{latitude, longitude, accuracy?}`; when present the sidecar
