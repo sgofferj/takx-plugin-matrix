@@ -17,6 +17,10 @@ class TakServerDefaultsTest
     {
         assertThat(TakServerDefaults.domainFromHost("tak.gofferje.net")).isEqualTo("gofferje.net");
         assertThat(TakServerDefaults.domainFromHost(" TAK.Example.FI. ")).isEqualTo("example.fi");
+        assertThat(TakServerDefaults.domainFromHost("mtls.heroic-haddock.test.pvarki.fi"))
+            .isEqualTo("heroic-haddock.test.pvarki.fi");
+        assertThat(TakServerDefaults.domainFromHost("tak.xxx.solution.dev.pvarki.fi"))
+            .isEqualTo("xxx.solution.dev.pvarki.fi");
         assertThat(TakServerDefaults.domainFromHost("meritak.fi")).isEqualTo("meritak.fi");
         assertThat(TakServerDefaults.domainFromHost("192.168.1.10")).isNull();
         assertThat(TakServerDefaults.domainFromHost("localhost")).isNull();

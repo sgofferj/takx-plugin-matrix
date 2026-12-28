@@ -12,23 +12,50 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
-/** Probes configured TAK-server domains for Matrix homeserver and MAS/OAuth metadata. */
+/**
+ * Probes configured TAK-server hosts and their deployment domains for Matrix homeserver and MAS/OIDC
+ * metadata. OD deployments commonly split services across subdomains such as
+ * {@code tak.heroic-haddock.test.pvarki.fi}, {@code mtls.heroic-haddock.test.pvarki.fi},
+ * {@code matrix....} and {@code mas....}; discovery strips service labels, walks parent deployment
+ * domains, and checks well-known, direct homeserver and OIDC endpoints in parallel.
+ */
 public final class MatrixServerDiscovery
 {
     interface Fetcher
     {
         String fetch(String url);
+
+        default Map<String, String> fetchAll(List<String> urls)
+        {
+            Map<String, String> responses = new LinkedHashMap<>();
+            for (String url : urls)
+            {
+                String body = fetch(url);
+                if (body != null)
+                {
+                    responses.put(url, body);
+                }
+            }
+            return responses;
+        }
     }
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(3);
     private static final int MAX_RESPONSE_CHARS = 128 * 1024;
+    private static final List<String> HOMESERVER_PREFIXES = List.of(
+        "", "matrix.", "synapse.", "chat.", "homeserver.", "im.", "element.");
+    private static final List<String> ISSUER_PREFIXES = List.of(
+        "mas.", "auth.", "sso.", "id.", "oidc.", "login.");
 
     private MatrixServerDiscovery()
     {
@@ -96,20 +123,52 @@ public final class MatrixServerDiscovery
 
     static List<String> candidateBaseUrls(String host, String domain)
     {
-        Set<String> candidates = new LinkedHashSet<>();
-        if (domain != null && !domain.isBlank())
+        List<String> candidates = new ArrayList<>();
+        for (String base : baseHosts(host, domain))
         {
-            candidates.add("https://" + domain);
-            candidates.add("https://matrix." + domain);
-            candidates.add("https://synapse." + domain);
-            candidates.add("https://www." + domain);
-            candidates.add("https://chat." + domain);
+            for (String prefix : HOMESERVER_PREFIXES)
+            {
+                String candidate = "https://" + prefix + base;
+                if (!candidates.contains(candidate))
+                {
+                    candidates.add(candidate);
+                }
+            }
         }
-        if (host != null && !host.isBlank())
+        return candidates;
+    }
+
+    static List<String> baseHosts(String host, String domain)
+    {
+        Set<String> bases = new LinkedHashSet<>();
+        String normalizedHost = host == null ? "" : host.trim().toLowerCase(Locale.ROOT);
+        String stripped = domain == null ? normalizedHost : domain.trim().toLowerCase(Locale.ROOT);
+        if (TakServerDefaults.domainFromHost(stripped) != null)
         {
-            candidates.add("https://" + host);
+            bases.add(stripped);
         }
-        return new ArrayList<>(candidates);
+        if (!normalizedHost.isEmpty() && !normalizedHost.equals(stripped)
+            && TakServerDefaults.domainFromHost(normalizedHost) != null)
+        {
+            bases.add(normalizedHost);
+        }
+        if (!stripped.isEmpty())
+        {
+            String[] labels = stripped.split("\\.");
+            for (int index = 1; index < labels.length; index++)
+            {
+                if (labels.length - index < 3)
+                {
+                    break;
+                }
+                String parent = String.join(".", List.of(labels).subList(index, labels.length));
+                if (TakServerDefaults.domainFromHost(parent) != null)
+                {
+                    bases.add(parent);
+                }
+            }
+        }
+        return new ArrayList<>(bases);
     }
 
     private static DiscoveredServer probeHost(
@@ -118,9 +177,39 @@ public final class MatrixServerDiscovery
         ObjectMapper mapper,
         Fetcher fetcher)
     {
-        for (String baseUrl : candidateBaseUrls(host, domain))
+        List<String> baseUrls = candidateBaseUrls(host, domain);
+        List<String> urls = new ArrayList<>();
+        for (String baseUrl : baseUrls)
         {
-            String body = fetcher.fetch(baseUrl + "/.well-known/matrix/client");
+            urls.add(baseUrl + "/.well-known/matrix/client");
+            urls.add(baseUrl + "/_matrix/client/versions");
+        }
+        Map<String, String> responses = fetcher.fetchAll(urls);
+        ProbeResult probe = findHomeserver(baseUrls, responses, mapper);
+        if (probe == null)
+        {
+            return new DiscoveredServer(host, domain, "https://" + domain + "/", null);
+        }
+        String issuer = probe.issuer;
+        if (issuer == null)
+        {
+            issuer = probeAuthMetadata(probe.homeserver, mapper, fetcher);
+        }
+        if (issuer == null)
+        {
+            issuer = probeIssuerCandidates(probe.homeserver, domain, mapper, fetcher);
+        }
+        return new DiscoveredServer(host, domain, probe.homeserver, issuer);
+    }
+
+    private static ProbeResult findHomeserver(
+        List<String> baseUrls,
+        Map<String, String> responses,
+        ObjectMapper mapper)
+    {
+        for (String baseUrl : baseUrls)
+        {
+            String body = responses.get(baseUrl + "/.well-known/matrix/client");
             if (body == null || body.isBlank() || body.length() > MAX_RESPONSE_CHARS)
             {
                 continue;
@@ -130,27 +219,51 @@ public final class MatrixServerDiscovery
                 JsonNode root = mapper.readTree(body);
                 String homeserver = validateHttpsUrl(
                     root.path("m.homeserver").path("base_url").asText(""));
-                if (homeserver == null)
+                if (homeserver != null)
                 {
-                    continue;
+                    return new ProbeResult(homeserver, extractIssuer(root));
                 }
-                String issuer = extractIssuer(root);
-                if (issuer == null)
-                {
-                    issuer = probeAuthMetadata(homeserver, mapper, fetcher);
-                }
-                if (issuer == null)
-                {
-                    issuer = probeIssuerByName(domain, mapper, fetcher);
-                }
-                return new DiscoveredServer(host, domain, homeserver, issuer);
             }
             catch (IOException | RuntimeException ignored)
             {
-                // Try the next candidate address.
+                // Try the next address.
             }
         }
-        return new DiscoveredServer(host, domain, "https://" + domain + "/", null);
+        for (String baseUrl : baseUrls)
+        {
+            String body = responses.get(baseUrl + "/_matrix/client/versions");
+            if (body == null || body.isBlank() || body.length() > MAX_RESPONSE_CHARS)
+            {
+                continue;
+            }
+            try
+            {
+                JsonNode root = mapper.readTree(body);
+                JsonNode versions = root.path("versions");
+                if (versions.isArray() && !versions.isEmpty())
+                {
+                    String homeserver = validateHttpsUrl(baseUrl + "/");
+                    if (homeserver != null)
+                    {
+                        String issuer = extractIssuer(root);
+                        if (issuer == null)
+                        {
+                            String wellKnown = responses.get(baseUrl + "/.well-known/matrix/client");
+                            if (wellKnown != null && wellKnown.length() <= MAX_RESPONSE_CHARS)
+                            {
+                                issuer = extractIssuer(mapper.readTree(wellKnown));
+                            }
+                        }
+                        return new ProbeResult(homeserver, issuer);
+                    }
+                }
+            }
+            catch (IOException | RuntimeException ignored)
+            {
+                // Not a Matrix homeserver.
+            }
+        }
+        return null;
     }
 
     private static String probeAuthMetadata(String homeserver, ObjectMapper mapper, Fetcher fetcher)
@@ -176,16 +289,59 @@ public final class MatrixServerDiscovery
         return null;
     }
 
-    private static String probeIssuerByName(String domain, ObjectMapper mapper, Fetcher fetcher)
+    private static String probeIssuerCandidates(
+        String homeserver,
+        String domain,
+        ObjectMapper mapper,
+        Fetcher fetcher)
     {
-        if (domain == null || domain.isBlank())
+        Set<String> domains = new LinkedHashSet<>();
+        if (domain != null && !domain.isBlank())
         {
-            return null;
+            domains.add(domain);
         }
-        for (String prefix : List.of("mas.", "sso.", "auth."))
+        for (String base : baseHosts(domain, domain))
         {
-            String base = "https://" + prefix + domain;
-            String body = fetcher.fetch(base + "/.well-known/openid-configuration");
+            domains.add(base);
+        }
+        try
+        {
+            URI uri = URI.create(homeserver);
+            if (uri.getHost() != null)
+            {
+                domains.add(uri.getHost().toLowerCase(Locale.ROOT));
+                String hsDomain = TakServerDefaults.domainFromHost(uri.getHost());
+                if (hsDomain != null)
+                {
+                    domains.add(hsDomain);
+                }
+            }
+        }
+        catch (IllegalArgumentException ignored)
+        {
+            // Use the already collected domains.
+        }
+        List<String> urls = new ArrayList<>();
+        for (String candidateDomain : domains)
+        {
+            if (candidateDomain == null || candidateDomain.isBlank())
+            {
+                continue;
+            }
+            for (String prefix : ISSUER_PREFIXES)
+            {
+                String base = "https://" + prefix + candidateDomain;
+                urls.add(base + "/.well-known/openid-configuration");
+                urls.add(base + "/.well-known/oauth-authorization-server");
+            }
+            String direct = "https://" + candidateDomain;
+            urls.add(direct + "/.well-known/openid-configuration");
+            urls.add(direct + "/.well-known/oauth-authorization-server");
+        }
+        Map<String, String> responses = fetcher.fetchAll(urls);
+        for (String url : urls)
+        {
+            String body = responses.get(url);
             if (body == null || body.isBlank() || body.length() > MAX_RESPONSE_CHARS)
             {
                 continue;
@@ -276,6 +432,10 @@ public final class MatrixServerDiscovery
         return TakServerDefaults.domainFromHost(host) == null ? null : host;
     }
 
+    private record ProbeResult(String homeserver, String issuer)
+    {
+    }
+
     private static final class HttpClientFetcher implements Fetcher
     {
         private final HttpClient client = HttpClient.newBuilder()
@@ -286,41 +446,57 @@ public final class MatrixServerDiscovery
         @Override
         public String fetch(String url)
         {
-            try
+            return fetchAll(List.of(url)).get(url);
+        }
+
+        @Override
+        public Map<String, String> fetchAll(List<String> urls)
+        {
+            Map<String, String> results = new LinkedHashMap<>();
+            Map<String, CompletableFuture<HttpResponse<byte[]>>> pending = new LinkedHashMap<>();
+            for (String url : urls)
             {
-                HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(REQUEST_TIMEOUT)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "TAKX-Matrix/0.1")
-                    .GET()
-                    .build();
-                HttpResponse<byte[]> response = client.send(
-                    request, HttpResponse.BodyHandlers.ofByteArray());
-                if (response.statusCode() != 200)
+                try
                 {
-                    return null;
+                    HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(REQUEST_TIMEOUT)
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "TAKX-Matrix/0.1")
+                        .GET()
+                        .build();
+                    pending.put(url, client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()));
                 }
-                byte[] body = response.body();
-                if (body == null || body.length == 0 || body.length > MAX_RESPONSE_CHARS * 4)
+                catch (RuntimeException ignored)
                 {
-                    return null;
+                    // Skip malformed candidate URL.
                 }
-                String text = new String(body, StandardCharsets.UTF_8);
-                return text.length() > MAX_RESPONSE_CHARS ? null : text;
             }
-            catch (IOException e)
+            for (Map.Entry<String, CompletableFuture<HttpResponse<byte[]>>> entry : pending.entrySet())
             {
-                return null;
+                try
+                {
+                    HttpResponse<byte[]> response = entry.getValue().join();
+                    if (response.statusCode() != 200)
+                    {
+                        continue;
+                    }
+                    byte[] body = response.body();
+                    if (body == null || body.length == 0 || body.length > MAX_RESPONSE_CHARS * 4)
+                    {
+                        continue;
+                    }
+                    String text = new String(body, StandardCharsets.UTF_8);
+                    if (text.length() <= MAX_RESPONSE_CHARS)
+                    {
+                        results.put(entry.getKey(), text);
+                    }
+                }
+                catch (RuntimeException ignored)
+                {
+                    // Timeout, DNS failure or invalid response.
+                }
             }
-            catch (InterruptedException e)
-            {
-                Thread.currentThread().interrupt();
-                return null;
-            }
-            catch (RuntimeException e)
-            {
-                return null;
-            }
+            return results;
         }
     }
 }

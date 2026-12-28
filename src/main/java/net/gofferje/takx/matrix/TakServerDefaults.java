@@ -14,6 +14,9 @@ import java.util.Set;
 /** Derives login defaults from configured TAK servers, with no hard-coded deployment. */
 public final class TakServerDefaults
 {
+    private static final Set<String> SERVICE_LABELS = Set.of(
+        "tak", "mtls", "tls", "ssl", "takserver", "gateway", "api", "server", "od", "edge");
+
     private TakServerDefaults()
     {
     }
@@ -138,20 +141,25 @@ public final class TakServerDefaults
         {
             return null;
         }
-        if (labels.length >= 3 && "tak".equals(labels[0]))
+        int start = 0;
+        while (labels.length - start > 2 && SERVICE_LABELS.contains(labels[start]))
         {
-            StringBuilder stripped = new StringBuilder();
-            for (int index = 1; index < labels.length; index++)
-            {
-                if (stripped.length() > 0)
-                {
-                    stripped.append('.');
-                }
-                stripped.append(labels[index]);
-            }
-            return stripped.toString();
+            start++;
         }
-        return value;
+        if (start == 0)
+        {
+            return value;
+        }
+        StringBuilder stripped = new StringBuilder();
+        for (int index = start; index < labels.length; index++)
+        {
+            if (stripped.length() > 0)
+            {
+                stripped.append('.');
+            }
+            stripped.append(labels[index]);
+        }
+        return stripped.toString();
     }
 
     public static String connectDefault(String domain)

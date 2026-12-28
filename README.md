@@ -13,10 +13,12 @@ basics are implemented; this is not yet a complete Matrix client.
 - Password sign-in and browser OAuth 2.0 through MAS with dynamic client registration, PKCE,
   loopback callback, and refresh-token rotation; the raw password is used only for login and never
   persisted
-- Login defaults and a selectable TAK-server list are discovered from all configured TAK servers
-  by probing `.well-known/matrix/client`, `matrix.<domain>`/`synapse.<domain>`/`chat.<domain>`
-  candidates, homeserver `/_matrix/client/v1/auth_metadata`, and MAS/OIDC metadata; no deployment
-  server is hard-coded, and discovered homeserver/MAS URLs can still be edited manually
+- Login defaults and a selectable TAK-server list are discovered from all configured TAK servers:
+  service labels (`tak.`, `mtls.`, etc.) are stripped, deployment parent domains are walked, and
+  parallel probes check `.well-known/matrix/client`, direct `/_matrix/client/versions` homeserver
+  endpoints, common homeserver/MAS subdomains, homeserver `/_matrix/client/v1/auth_metadata`, and
+  OIDC metadata; no deployment server is hard-coded, and discovered homeserver/MAS URLs can still
+  be edited manually
 - Device/OAuth session encrypted with a random local key protected by the OS credential store
   (Windows Credential Manager / Linux Secret Service), with a private `0600` key-file fallback
 - Single-writer account lock per sidecar data directory

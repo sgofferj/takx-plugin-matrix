@@ -68,16 +68,63 @@ class MatrixServerDiscoveryTest
     }
 
     @Test
-    void candidateOrderTriesDomainBeforePrefixedHostsAndRejectsUnsafeUrls()
+    void discoversServiceSubdomainsAndParentDeploymentDomains()
     {
-        assertThat(MatrixServerDiscovery.candidateBaseUrls("tak.example.org", "example.org"))
+        Map<String, String> responses = Map.of(
+            "https://heroic-haddock.test.pvarki.fi/.well-known/matrix/client",
+            "{\"m.homeserver\":{\"base_url\":\"https://matrix.heroic-haddock.test.pvarki.fi/\"},"
+                + "\"org.matrix.msc2965.authentication\":"
+                + "{\"issuer\":\"https://mas.heroic-haddock.test.pvarki.fi/\"}}",
+            "https://solution.dev.pvarki.fi/.well-known/matrix/client",
+            "{\"m.homeserver\":{\"base_url\":\"https://matrix.solution.dev.pvarki.fi/\"},"
+                + "\"m.authentication\":{\"issuer\":\"https://sso.solution.dev.pvarki.fi/\"}}");
+        List<DiscoveredServer> servers = MatrixServerDiscovery.discover(
+            List.of(
+                "mtls.heroic-haddock.test.pvarki.fi",
+                "tak.xxx.solution.dev.pvarki.fi"),
+            mapper,
+            responses::get);
+        assertThat(servers).hasSize(2);
+        assertThat(servers.get(0).domain()).isEqualTo("heroic-haddock.test.pvarki.fi");
+        assertThat(servers.get(0).homeserverUrl())
+            .isEqualTo("https://matrix.heroic-haddock.test.pvarki.fi/");
+        assertThat(servers.get(0).oauthIssuer())
+            .isEqualTo("https://mas.heroic-haddock.test.pvarki.fi/");
+        assertThat(servers.get(1).domain()).isEqualTo("xxx.solution.dev.pvarki.fi");
+        assertThat(servers.get(1).homeserverUrl())
+            .isEqualTo("https://matrix.solution.dev.pvarki.fi/");
+        assertThat(servers.get(1).oauthIssuer()).isEqualTo("https://sso.solution.dev.pvarki.fi/");
+    }
+
+    @Test
+    void discoversDirectHomeserverWithoutWellKnown()
+    {
+        Map<String, String> responses = Map.of(
+            "https://matrix.example.org/_matrix/client/versions",
+            "{\"versions\":[\"v1.1\",\"v1.19\"]}");
+        List<DiscoveredServer> servers = MatrixServerDiscovery.discover(
+            List.of("tak.example.org"), mapper, responses::get);
+        assertThat(servers).hasSize(1);
+        assertThat(servers.get(0).homeserverUrl()).isEqualTo("https://matrix.example.org/");
+        assertThat(servers.get(0).oauthIssuer()).isNull();
+    }
+
+    @Test
+    void candidateOrderTriesDeploymentDomainAndServicePrefixes()
+    {
+        assertThat(MatrixServerDiscovery.baseHosts(
+            "mtls.heroic-haddock.test.pvarki.fi", "heroic-haddock.test.pvarki.fi"))
             .containsExactly(
+                "heroic-haddock.test.pvarki.fi",
+                "mtls.heroic-haddock.test.pvarki.fi",
+                "test.pvarki.fi");
+        assertThat(MatrixServerDiscovery.candidateBaseUrls("tak.example.org", "example.org"))
+            .startsWith(
                 "https://example.org",
                 "https://matrix.example.org",
                 "https://synapse.example.org",
-                "https://www.example.org",
                 "https://chat.example.org",
-                "https://tak.example.org");
+                "https://homeserver.example.org");
         assertThat(MatrixServerDiscovery.validateHttpsUrl("https://mas.example.org/"))
             .isEqualTo("https://mas.example.org/");
         assertThat(MatrixServerDiscovery.validateHttpsUrl("http://mas.example.org/")).isNull();
