@@ -21,8 +21,11 @@ final class UiPalette
     final Color accentText;
     final Color ownBubble;
     final Color ownBubbleText;
+    final Color ownBubbleLink;
     final Color otherBubble;
     final Color otherBubbleText;
+    final Color otherBubbleLink;
+    final Color codeText;
     final Color selected;
     final Color hover;
     final Color success;
@@ -46,8 +49,11 @@ final class UiPalette
             accentText = Color.WHITE;
             ownBubble = new Color(0x24507A);
             ownBubbleText = new Color(0xF2F7FC);
+            ownBubbleLink = new Color(0xA9D3FF);
             otherBubble = new Color(0x2E343C);
             otherBubbleText = text;
+            otherBubbleLink = new Color(0x7FBEFF);
+            codeText = new Color(0xE7C07B);
             selected = new Color(0x253445);
             hover = new Color(0x1E232A);
             success = new Color(0x4AB77D);
@@ -67,8 +73,11 @@ final class UiPalette
             accentText = Color.WHITE;
             ownBubble = new Color(0xDCEBFF);
             ownBubbleText = new Color(0x102A43);
+            ownBubbleLink = new Color(0x14508F);
             otherBubble = new Color(0xF0F2F5);
             otherBubbleText = text;
+            otherBubbleLink = new Color(0x1A5FA8);
+            codeText = new Color(0x8A3B12);
             selected = new Color(0xDDE9F7);
             hover = new Color(0xECEFF3);
             success = new Color(0x218358);
@@ -102,20 +111,20 @@ final class UiPalette
 
     static void stylePrimaryButton(AbstractButton button, UiPalette palette)
     {
-        styleButton(button, palette, palette.accent, palette.accentText);
+        styleButton(button, palette.accent, palette.accentText);
     }
 
     static void styleSecondaryButton(AbstractButton button, UiPalette palette)
     {
-        styleButton(button, palette, palette.surfaceAlt, palette.text);
+        styleButton(button, palette.surfaceAlt, palette.text);
     }
 
     static void styleGhostButton(AbstractButton button, UiPalette palette)
     {
-        styleButton(button, palette, palette.sidebar, palette.text);
+        styleButton(button, palette.sidebar, palette.text);
     }
 
-    private static void styleButton(AbstractButton button, UiPalette palette, Color background, Color foreground)
+    private static void styleButton(AbstractButton button, Color background, Color foreground)
     {
         button.setFocusPainted(false);
         button.setOpaque(true);

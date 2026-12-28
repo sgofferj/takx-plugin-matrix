@@ -7,6 +7,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
+@SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
 class BrowserLauncherTest
 {
     private static final String URL = "https://mas.example.org/authorize?client_id=x";

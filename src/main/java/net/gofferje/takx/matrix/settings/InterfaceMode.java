@@ -6,16 +6,16 @@ public enum InterfaceMode
     ELEMENT("Element"),
     TAKX("TAKX");
 
-    private final String label;
+    private final String displayLabel;
 
-    InterfaceMode(String label)
+    InterfaceMode(String displayLabel)
     {
-        this.label = label;
+        this.displayLabel = displayLabel;
     }
 
     public String label()
     {
-        return label;
+        return displayLabel;
     }
 
     public static InterfaceMode parse(String value)
@@ -37,6 +37,6 @@ public enum InterfaceMode
     @Override
     public String toString()
     {
-        return label;
+        return displayLabel;
     }
 }

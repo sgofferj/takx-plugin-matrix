@@ -7,6 +7,7 @@ import gov.takx.api.ui.contextmenu.IContextMenuManager;
 
 import javax.swing.ImageIcon;
 import java.net.URL;
+import java.util.Optional;
 
 /** Adds the "Send via Matrix" action to TAKX map object context/radial menus. */
 public final class MatrixMapShareMenu implements IContextMenuManager.IContextMenuListener
@@ -22,13 +23,13 @@ public final class MatrixMapShareMenu implements IContextMenuManager.IContextMen
     }
 
     private final Host host;
-    private final ImageIcon icon;
+    private final Optional<ImageIcon> icon;
 
     public MatrixMapShareMenu(Host host)
     {
         this.host = host;
         URL resource = MatrixMapShareMenu.class.getResource(MENU_ICON_RESOURCE);
-        this.icon = resource == null ? null : new ImageIcon(resource);
+        this.icon = Optional.ofNullable(resource).map(ImageIcon::new);
     }
 
     @Override
@@ -50,10 +51,7 @@ public final class MatrixMapShareMenu implements IContextMenuManager.IContextMen
             .setActionListener(event -> host.requestShareMapItem(item))
             .setEnabledSupplier(() -> host.canShareMapItem(item))
             .build();
-        if (icon != null)
-        {
-            action.setIcon(icon);
-        }
+        icon.ifPresent(action::setIcon);
         menu.addAction(action);
     }
 }

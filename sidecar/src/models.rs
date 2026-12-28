@@ -78,6 +78,7 @@ pub struct TimelineEntry {
     pub timestamp_ms: u64,
     pub kind: String,
     pub body: String,
+    pub formatted_body: Option<String>,
     pub own: bool,
     pub send_state: String,
     pub file_name: Option<String>,

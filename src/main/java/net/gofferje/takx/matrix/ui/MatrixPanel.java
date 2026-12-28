@@ -1,5 +1,6 @@
 package net.gofferje.takx.matrix.ui;
 
+import net.gofferje.takx.matrix.BrowserLauncher;
 import net.gofferje.takx.matrix.MatrixWorkspaceController;
 import net.gofferje.takx.matrix.model.DiscoveredServer;
 import net.gofferje.takx.matrix.model.LiveLocationShare;
@@ -29,7 +30,9 @@ import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
@@ -84,6 +87,17 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Matrix-style workspace: sign-in, rooms, bubbles/composer and encryption verification. */
+@SuppressWarnings({
+    "PMD.AvoidCatchingGenericException",
+    "PMD.AvoidDuplicateLiterals",
+    "PMD.AvoidInstantiatingObjectsInLoops",
+    "PMD.CognitiveComplexity",
+    "PMD.CouplingBetweenObjects",
+    "PMD.GodClass",
+    "PMD.NonSerializableClass",
+    "PMD.NullAssignment",
+    "PMD.UnusedAssignment"
+})
 public final class MatrixPanel extends JPanel implements MatrixWorkspaceController.Listener
 {
     private static final String CARD_STARTUP = "startup";
@@ -100,6 +114,19 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH).withZone(ZoneId.systemDefault());
     private static final int BUBBLE_WIDTH = 360;
     private static final int NOTICE_TIMEOUT_MS = 5_000;
+    private static final int SCROLL_PAGINATION_THRESHOLD = 32;
+    private static final int MAX_REACTION_LABEL_CHARS = 16;
+    private static final int BYTES_PER_KIB = 1024;
+    private static final long BYTES_PER_MIB = 1024L * 1024;
+    private static final long BYTES_PER_GIB = BYTES_PER_MIB * 1024;
+    private static final double MIN_ACCURACY_DISPLAY = 0.0;
+    private static final String LOCATION_OFF = "Location: Off";
+    private static final String LOCATION_ON = "Location: On";
+    private static final String LOCATION_NA = "Location: N/A";
+    private static final String MEMBERSHIP_JOINED = "joined";
+    private static final String MEMBERSHIP_INVITED = "invited";
+    private static final String META_SEPARATOR = "  \u00b7  ";
+    private static final String KIND_IMAGE = "image";
 
     private final UiPalette palette = UiPalette.current();
     private final Timer noticeTimer;
@@ -141,17 +168,16 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private JPanel sidebarPanel;
     private final JPanel roomAvatarHolder = new JPanel(new BorderLayout());
     private final JLabel roomTitle = new JLabel(" ");
-    private final JLabel roomSubtitle = new JLabel(" ");
-    private final JButton olderButton = new JButton("Load older");
+    private final JLabel roomSubtitleLabel = new JLabel(" ");
+    private final JButton inviteButton = new JButton("Invite…");
     private final JPanel timelinePanel = new JPanel();
     private final JScrollPane timelineScroll = new JScrollPane(timelinePanel);
     private final JTextArea composer = new JTextArea(2, 16);
     private final JButton attachButton = new JButton("Attach");
-    private final JToggleButton locationButton = new JToggleButton("Location: Off");
+    private final JToggleButton locationButton = new JToggleButton(LOCATION_OFF);
     private final JButton sendButton = new JButton("Send");
     private final JButton securityButton = new JButton("Security");
     private final JButton settingsButton = new JButton("Settings");
-    private final JButton refreshButton = new JButton("Refresh");
     private final JButton logoutButton = new JButton("Sign out");
     private final JButton joinRoomButton = new JButton("Join…");
     private final JButton newDmButton = new JButton("New DM…");
@@ -185,9 +211,11 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private boolean oauthWaiting;
     private boolean composerEnabled;
     private boolean reachedStart;
+    private boolean loadingOlder;
     private boolean selectedRoomLocationAllowed;
+    private TimelineSnapshot renderedTimeline;
+    private List<String> pendingSavedChatRoomIds = List.of();
     private MatrixSettings settings = MatrixSettings.DEFAULTS;
-    private List<DiscoveredServer> discoveredServers = List.of();
     private DiscoveredServer selectedDiscoveredServer;
     private Runnable serverDiscoveryAction;
     private boolean updatingServerSelection;
@@ -256,7 +284,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
 
     boolean mainPaneAttached()
     {
-        return mainPanel.getParent() == workspaceCard;
+        return Objects.equals(mainPanel.getParent(), workspaceCard);
     }
 
     public void setController(MatrixWorkspaceController controller)
@@ -294,6 +322,11 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         serverDiscoveryAction = action;
     }
 
+    public void setSavedChatRoomIds(List<String> roomIds)
+    {
+        pendingSavedChatRoomIds = roomIds == null ? List.of() : List.copyOf(roomIds);
+    }
+
     public void refreshDiscoveredServers()
     {
         if (serverDiscoveryAction != null)
@@ -305,7 +338,6 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     public void setDiscoveredServers(List<DiscoveredServer> servers)
     {
         List<DiscoveredServer> safe = servers == null ? List.of() : List.copyOf(servers);
-        discoveredServers = safe;
         updatingServerSelection = true;
         try
         {
@@ -757,6 +789,18 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
                     }
                 }
             }
+
+            @Override
+            public void mousePressed(MouseEvent event)
+            {
+                showRoomPopupIfNeeded(event);
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent event)
+            {
+                showRoomPopupIfNeeded(event);
+            }
         });
         JScrollPane roomScroll = new JScrollPane(roomList);
         roomScroll.setBorder(BorderFactory.createEmptyBorder());
@@ -838,20 +882,29 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         titles.setLayout(new BoxLayout(titles, BoxLayout.Y_AXIS));
         roomTitle.setFont(roomTitle.getFont().deriveFont(Font.BOLD, 16f));
         roomTitle.setForeground(palette.text);
-        roomSubtitle.setForeground(palette.muted);
-        roomSubtitle.setFont(roomSubtitle.getFont().deriveFont(12f));
+        roomSubtitleLabel.setForeground(palette.muted);
+        roomSubtitleLabel.setFont(roomSubtitleLabel.getFont().deriveFont(12f));
         titles.add(roomTitle);
-        titles.add(roomSubtitle);
+        titles.add(roomSubtitleLabel);
         header.add(titles, BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
         actions.setOpaque(false);
-        UiPalette.styleGhostButton(olderButton, palette);
-        UiPalette.styleGhostButton(refreshButton, palette);
+        UiPalette.styleSecondaryButton(inviteButton, palette);
         UiPalette.stylePrimaryButton(acceptInviteButton, palette);
         UiPalette.styleSecondaryButton(declineInviteButton, palette);
+        inviteButton.setToolTipText("Invite a Matrix user to this room");
+        inviteButton.setVisible(false);
         acceptInviteButton.setVisible(false);
         declineInviteButton.setVisible(false);
+        inviteButton.addActionListener(event ->
+        {
+            if (controller != null && selectedRoomId != null && selectedRoom != null
+                && MEMBERSHIP_JOINED.equals(selectedRoom.membership()))
+            {
+                promptInviteToRoom(selectedRoom.roomId(), selectedRoom.name());
+            }
+        });
         acceptInviteButton.addActionListener(event ->
         {
             if (controller != null && selectedRoomId != null)
@@ -866,24 +919,9 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
                 controller.declineInvite(selectedRoomId);
             }
         });
-        olderButton.addActionListener(event ->
-        {
-            if (controller != null && selectedRoomId != null)
-            {
-                controller.loadOlder(selectedRoomId);
-            }
-        });
-        refreshButton.addActionListener(event ->
-        {
-            if (controller != null)
-            {
-                controller.refreshNow();
-            }
-        });
+        actions.add(inviteButton);
         actions.add(acceptInviteButton);
         actions.add(declineInviteButton);
-        actions.add(olderButton);
-        actions.add(refreshButton);
         header.add(actions, BorderLayout.EAST);
         room.add(header, BorderLayout.NORTH);
 
@@ -894,6 +932,8 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         timelineScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         timelineScroll.getViewport().setBackground(palette.window);
         timelineScroll.getVerticalScrollBar().setUnitIncrement(18);
+        timelineScroll.getVerticalScrollBar().addAdjustmentListener(event -> maybeLoadOlder());
+        timelineScroll.getViewport().addChangeListener(event -> maybeLoadOlder());
         room.add(timelineScroll, BorderLayout.CENTER);
 
         room.add(buildComposer(), BorderLayout.SOUTH);
@@ -1096,9 +1136,30 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             null,
             null,
             "");
-        if (value != null && !value.trim().isEmpty())
+        if (value != null && !value.isBlank())
         {
             controller.joinRoom(value.trim());
+        }
+    }
+
+    private void promptInviteToRoom(String roomId, String roomName)
+    {
+        if (controller == null || roomId == null)
+        {
+            return;
+        }
+        String title = roomName == null || roomName.isBlank() ? roomId : roomName;
+        String value = (String) javax.swing.JOptionPane.showInputDialog(
+            this,
+            "Invite Matrix user (@user:server) to " + title + ":",
+            "Invite to Matrix room",
+            javax.swing.JOptionPane.QUESTION_MESSAGE,
+            null,
+            null,
+            "");
+        if (value != null && !value.isBlank())
+        {
+            controller.inviteToRoom(roomId, value.trim());
         }
     }
 
@@ -1116,7 +1177,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             null,
             null,
             "");
-        if (value != null && !value.trim().isEmpty())
+        if (value != null && !value.isBlank())
         {
             controller.createDirectMessage(value.trim());
         }
@@ -1203,11 +1264,14 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         selectedRoom = room;
         selectedRoomId = room.roomId();
         selectedRoomLocationAllowed = false;
-        boolean invited = "invited".equals(room.membership());
+        boolean invited = MEMBERSHIP_INVITED.equals(room.membership());
+        inviteButton.setVisible(!invited);
         acceptInviteButton.setVisible(invited);
         declineInviteButton.setVisible(invited);
         updateLocationToggle();
         lastTimeline = null;
+        renderedTimeline = null;
+        loadingOlder = false;
         timelinePanel.removeAll();
         if (invited)
         {
@@ -1226,11 +1290,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         timelinePanel.revalidate();
         timelinePanel.repaint();
         roomTitle.setText(room.name());
-        roomSubtitle.setText(roomSubtitle(room));
+        roomSubtitleLabel.setText(roomSubtitle(room));
         setRoomAvatar(room);
         mainCards.show(mainPanel, MAIN_ROOM);
         setComposerEnabled(!invited);
-        olderButton.setEnabled(false);
         if (!invited)
         {
             controller.openRoom(room.roomId());
@@ -1337,22 +1400,22 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         locationButton.setSelected(enabled);
         if (!sendAllowed)
         {
-            locationButton.setText("Location: Off");
+            locationButton.setText(LOCATION_OFF);
         }
         else if (selectedRoomId == null)
         {
-            locationButton.setText("Location: Off");
+            locationButton.setText(LOCATION_OFF);
             locationButton.setToolTipText("Share your current position with messages in this room");
         }
         else if (!selectedRoomLocationAllowed)
         {
-            locationButton.setText("Location: N/A");
+            locationButton.setText(LOCATION_NA);
             locationButton.setToolTipText(
                 "Location sharing requires an encrypted room where all joined members are on your homeserver");
         }
         else
         {
-            locationButton.setText(enabled ? "Location: On" : "Location: Off");
+            locationButton.setText(enabled ? LOCATION_ON : LOCATION_OFF);
             locationButton.setToolTipText(enabled
                 ? "Your current position is attached to messages sent in this room"
                 : "Share your current position with messages in this room");
@@ -1379,7 +1442,46 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     {
         composerEnabled = enabled;
         refreshComposerState();
-        olderButton.setEnabled(enabled && !busy && !reachedStart);
+        if (enabled)
+        {
+            SwingUtilities.invokeLater(this::maybeLoadOlder);
+        }
+    }
+
+    private void maybeLoadOlder()
+    {
+        if (loadingOlder || reachedStart || selectedRoomId == null || controller == null
+            || lastTimeline == null || !composerEnabled)
+        {
+            return;
+        }
+        JScrollBar bar = timelineScroll.getVerticalScrollBar();
+        if (bar.getValue() <= SCROLL_PAGINATION_THRESHOLD)
+        {
+            loadingOlder = true;
+            controller.loadOlder(selectedRoomId);
+        }
+    }
+
+    private void showRoomPopupIfNeeded(MouseEvent event)
+    {
+        if (!event.isPopupTrigger() || controller == null)
+        {
+            return;
+        }
+        int index = roomList.locationToIndex(event.getPoint());
+        if (index < 0 || roomList.getCellBounds(index, index) == null
+            || !roomList.getCellBounds(index, index).contains(event.getPoint()))
+        {
+            return;
+        }
+        RoomSummary room = roomModel.getElementAt(index);
+        JPopupMenu menu = new JPopupMenu();
+        JMenuItem invite = new JMenuItem("Invite to room…");
+        invite.setEnabled(MEMBERSHIP_JOINED.equals(room.membership()));
+        invite.addActionListener(action -> promptInviteToRoom(room.roomId(), room.name()));
+        menu.add(invite);
+        menu.show(roomList, event.getX(), event.getY());
     }
 
     private void refreshComposerState()
@@ -1485,7 +1587,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             return;
         }
         List<RoomSummary> rooms = allRooms.stream()
-            .filter(room -> "joined".equals(room.membership()))
+            .filter(room -> MEMBERSHIP_JOINED.equals(room.membership()))
             .toList();
         if (rooms.isEmpty())
         {
@@ -1540,7 +1642,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         }
         else if (status != null && status.locked())
         {
-            lockedAccount.setText(status.userId() + "  ·  " + status.homeserver());
+            lockedAccount.setText(status.userId() + META_SEPARATOR + status.homeserver());
             showCard(CARD_LOCKED);
         }
         else
@@ -1587,14 +1689,15 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
                 || updated != null && !Objects.equals(selectedRoom.name(), updated.name())
                 || updated != null && !Objects.equals(selectedRoom.membership(), updated.membership()))
             {
-                boolean wasInvited = selectedRoom != null && "invited".equals(selectedRoom.membership());
-                boolean nowJoined = "joined".equals(updated.membership());
+                boolean wasInvited = selectedRoom != null && MEMBERSHIP_INVITED.equals(selectedRoom.membership());
+                boolean nowJoined = MEMBERSHIP_JOINED.equals(updated.membership());
                 selectedRoom = updated;
                 roomTitle.setText(updated.name());
-                roomSubtitle.setText(roomSubtitle(updated));
+                roomSubtitleLabel.setText(roomSubtitle(updated));
                 setRoomAvatar(updated);
-                acceptInviteButton.setVisible("invited".equals(updated.membership()));
-                declineInviteButton.setVisible("invited".equals(updated.membership()));
+                inviteButton.setVisible(nowJoined);
+                acceptInviteButton.setVisible(MEMBERSHIP_INVITED.equals(updated.membership()));
+                declineInviteButton.setVisible(MEMBERSHIP_INVITED.equals(updated.membership()));
                 if (wasInvited && nowJoined)
                 {
                     openRoom(updated);
@@ -1607,6 +1710,30 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         }
         filterRooms();
         roomList.repaint();
+        restoreSavedChatWindows();
+    }
+
+    private void restoreSavedChatWindows()
+    {
+        if (chatOnly || pendingSavedChatRoomIds.isEmpty() || !isTakxMode()
+            || openChatWindowHandler == null || allRooms.isEmpty())
+        {
+            return;
+        }
+        List<String> pending = pendingSavedChatRoomIds;
+        pendingSavedChatRoomIds = List.of();
+        for (String roomId : pending)
+        {
+            for (RoomSummary room : allRooms)
+            {
+                if (roomId != null && roomId.equals(room.roomId())
+                    && MEMBERSHIP_JOINED.equals(room.membership()))
+                {
+                    openChatWindowHandler.accept(room);
+                    break;
+                }
+            }
+        }
     }
 
     private void updateConnection(String connection)
@@ -1629,6 +1756,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     {
         if (error != null)
         {
+            loadingOlder = false;
             setNotice(error);
             return;
         }
@@ -1636,13 +1764,13 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         {
             return;
         }
+        loadingOlder = false;
         if (timeline.equals(lastTimeline))
         {
             return;
         }
         lastTimeline = timeline;
         reachedStart = timeline.reachedStart();
-        olderButton.setEnabled(composerEnabled && !busy && !reachedStart);
         renderTimeline(timeline);
     }
 
@@ -1784,16 +1912,19 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         selectedRoomId = null;
         selectedRoom = null;
         selectedRoomLocationAllowed = false;
+        inviteButton.setVisible(false);
         acceptInviteButton.setVisible(false);
         declineInviteButton.setVisible(false);
         updateLocationToggle();
         reachedStart = false;
+        loadingOlder = false;
         lastTimeline = null;
+        renderedTimeline = null;
         updatingRoomList = true;
         roomList.clearSelection();
         updatingRoomList = false;
         roomTitle.setText(" ");
-        roomSubtitle.setText(" ");
+        roomSubtitleLabel.setText(" ");
         timelinePanel.removeAll();
         timelinePanel.revalidate();
         timelinePanel.repaint();
@@ -1817,6 +1948,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         updateAccountAvatar();
         lastRoomList = null;
         lastTimeline = null;
+        renderedTimeline = null;
         updatingRoomList = true;
         roomModel.clear();
         updatingRoomList = false;
@@ -1846,7 +1978,6 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     {
         busy = nowBusy;
         setLoginBusy(busy);
-        refreshButton.setEnabled(!busy);
         logoutButton.setEnabled(!busy);
         securityButton.setEnabled(!busy);
         settingsButton.setEnabled(!busy);
@@ -1932,8 +2063,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     {
         JScrollBar bar = timelineScroll.getVerticalScrollBar();
         int previousScroll = bar.getValue();
+        int previousMax = bar.getMaximum();
         boolean atBottom = bar.getValue() + bar.getVisibleAmount() >= bar.getMaximum() - 50;
         boolean firstRender = timelinePanel.getComponentCount() == 0;
+        boolean prepended = olderEntriesWerePrepended(renderedTimeline, snapshot);
         timelinePanel.removeAll();
 
         LocalDate previousDay = null;
@@ -1963,16 +2096,48 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             timelinePanel.add(empty);
         }
         timelinePanel.add(Box.createVerticalGlue());
+        renderedTimeline = snapshot;
         timelinePanel.revalidate();
         timelinePanel.repaint();
         if (atBottom || firstRender)
         {
-            SwingUtilities.invokeLater(() -> bar.setValue(bar.getMaximum()));
+            SwingUtilities.invokeLater(() -> {
+                bar.setValue(bar.getMaximum());
+                maybeLoadOlder();
+            });
         }
         else
         {
-            SwingUtilities.invokeLater(() -> bar.setValue(Math.min(previousScroll, bar.getMaximum())));
+            SwingUtilities.invokeLater(() -> {
+                int delta = prepended ? Math.max(0, bar.getMaximum() - previousMax) : 0;
+                bar.setValue(Math.min(bar.getMaximum(), previousScroll + delta));
+                maybeLoadOlder();
+            });
         }
+    }
+
+    private static boolean olderEntriesWerePrepended(
+        TimelineSnapshot previous, TimelineSnapshot current)
+    {
+        if (previous == null || current == null
+            || !Objects.equals(previous.roomId(), current.roomId())
+            || previous.entries().isEmpty() || current.entries().size() <= previous.entries().size())
+        {
+            return false;
+        }
+        String previousFirst = previous.entries().get(0).itemId();
+        if (previousFirst == null)
+        {
+            return false;
+        }
+        for (int index = 1; index < current.entries().size(); index++)
+        {
+            if (previousFirst.equals(current.entries().get(index).itemId()))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private JComponent dateDivider(LocalDate day)
@@ -2001,6 +2166,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
 
         String sender = entry.senderName() == null || entry.senderName().isBlank()
             ? entry.senderId() : entry.senderName();
+        Color linkColor = own ? palette.ownBubbleLink : palette.otherBubbleLink;
         if (showMeta)
         {
             String meta = (own ? "You" : sender) + "  " + TIME_FORMAT.format(Instant.ofEpochMilli(entry.timestampMs()));
@@ -2013,15 +2179,15 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         }
         if (odAllowsReceive() && isMapItemEntry(entry))
         {
-            addMapItemContent(bubble, entry, foreground, own);
+            addMapItemContent(bubble, entry, foreground, own, linkColor);
         }
         else if (isMediaEntry(entry))
         {
-            addMediaContent(bubble, entry, foreground, own);
+            addMediaContent(bubble, entry, foreground, own, linkColor);
         }
         else
         {
-            bubble.add(bubbleText(formatBody(entry), foreground));
+            bubble.add(messageBody(entry, foreground, linkColor));
         }
         if (odAllowsReceive() && entry.locationLat() != null && entry.locationLon() != null)
         {
@@ -2037,7 +2203,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             JLabel stateLabel = new JLabel("failed".equals(state) ? "Not delivered" : "Sending…");
             stateLabel.setFont(stateLabel.getFont().deriveFont(10f));
             stateLabel.setForeground("failed".equals(state) ? palette.danger : new Color(0xC7DEF5));
-            stateLabel.setAlignmentX(Component.RIGHT_ALIGNMENT);
+            stateLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
             bubble.add(Box.createVerticalStrut(2));
             bubble.add(stateLabel);
         }
@@ -2061,7 +2227,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         double longitude = entry.locationLon();
         double accuracy = entry.locationAccuracy() == null ? 0.0 : entry.locationAccuracy();
         String text = "📍 " + formatCoordinate(latitude) + ", " + formatCoordinate(longitude);
-        if (accuracy > 0.0)
+        if (accuracy > MIN_ACCURACY_DISPLAY)
         {
             text += String.format(Locale.ROOT, "  ±%.0f m", accuracy);
         }
@@ -2131,11 +2297,11 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private static String displayReactionKey(String key)
     {
         int count = key.codePointCount(0, key.length());
-        if (count <= 16)
+        if (count <= MAX_REACTION_LABEL_CHARS)
         {
             return key;
         }
-        int end = key.offsetByCodePoints(0, 16);
+        int end = key.offsetByCodePoints(0, MAX_REACTION_LABEL_CHARS);
         return key.substring(0, end) + "…";
     }
 
@@ -2160,7 +2326,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
                 null,
                 null,
                 "👍");
-            if (value != null && !value.trim().isEmpty())
+            if (value != null && !value.isBlank())
             {
                 toggleReaction(entry, value.trim());
             }
@@ -2190,12 +2356,17 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         return entry.cotAvailable() && "location".equals(entry.kind());
     }
 
-    private void addMapItemContent(RoundedPanel bubble, TimelineEntry entry, Color foreground, boolean own)
+    private void addMapItemContent(
+        RoundedPanel bubble,
+        TimelineEntry entry,
+        Color foreground,
+        boolean own,
+        Color linkColor)
     {
         Color metaColor = own ? new Color(0xC7DEF5) : palette.muted;
         String title = entry.body() == null || entry.body().isBlank()
             ? "Shared map item" : entry.body();
-        bubble.add(bubbleText(title, foreground));
+        bubble.add(bubbleText(title, foreground, linkColor));
         JTextArea meta = bubbleText("Matrix map item", metaColor);
         meta.setFont(meta.getFont().deriveFont(11f));
         bubble.add(meta);
@@ -2230,12 +2401,17 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         };
     }
 
-    private void addMediaContent(RoundedPanel bubble, TimelineEntry entry, Color foreground, boolean own)
+    private void addMediaContent(
+        RoundedPanel bubble,
+        TimelineEntry entry,
+        Color foreground,
+        boolean own,
+        Color linkColor)
     {
         Color metaColor = own ? new Color(0xC7DEF5) : palette.muted;
         String kind = entry.kind();
         String fileName = safeFileName(entry);
-        if ("image".equals(kind) && controller != null && selectedRoomId != null)
+        if (KIND_IMAGE.equals(kind) && controller != null && selectedRoomId != null)
         {
             String key = mediaKey(selectedRoomId, entry.itemId());
             Image preview = mediaImages.get(key);
@@ -2277,7 +2453,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         if (!caption.isBlank() && !caption.equals(entry.fileName()) && !caption.equals(fileName))
         {
             bubble.add(Box.createVerticalStrut(3));
-            bubble.add(bubbleText(caption, foreground));
+            bubble.add(richText(entry.formattedBody(), caption, foreground, linkColor));
         }
         JButton save = new JButton("Save");
         UiPalette.styleSecondaryButton(save, palette);
@@ -2384,7 +2560,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         String kind = entry.kind();
         String label = switch (kind == null ? "" : kind)
         {
-            case "image" -> "Image";
+            case KIND_IMAGE -> "Image";
             case "audio" -> "Audio";
             case "video" -> "Video";
             default -> "File";
@@ -2398,30 +2574,30 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
                 .filter(codePoint -> !Character.isISOControl(codePoint))
                 .limit(80)
                 .forEach(cleaned::appendCodePoint);
-            meta.append("  ·  ").append(cleaned);
+            meta.append(META_SEPARATOR).append(cleaned);
         }
         if (entry.mediaSize() > 0)
         {
-            meta.append("  ·  ").append(formatSize(entry.mediaSize()));
+            meta.append(META_SEPARATOR).append(formatSize(entry.mediaSize()));
         }
         return meta.toString();
     }
 
     private static String formatSize(long bytes)
     {
-        if (bytes < 1024)
+        if (bytes < BYTES_PER_KIB)
         {
             return bytes + " B";
         }
-        if (bytes < 1024L * 1024)
+        if (bytes < BYTES_PER_MIB)
         {
-            return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+            return String.format(Locale.ROOT, "%.1f KB", bytes / (double) BYTES_PER_KIB);
         }
-        if (bytes < 1024L * 1024 * 1024)
+        if (bytes < BYTES_PER_GIB)
         {
-            return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024));
+            return String.format(Locale.ROOT, "%.1f MB", bytes / (double) BYTES_PER_MIB);
         }
-        return String.format(Locale.ROOT, "%.1f GB", bytes / (1024.0 * 1024 * 1024));
+        return String.format(Locale.ROOT, "%.1f GB", bytes / (double) BYTES_PER_GIB);
     }
 
     private JTextArea bubbleText(String value, Color foreground)
@@ -2434,6 +2610,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         text.setWrapStyleWord(true);
         text.setBorder(BorderFactory.createEmptyBorder());
         text.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+        text.setAlignmentX(Component.LEFT_ALIGNMENT);
         int longest = 0;
         for (String line : text.getText().split("\\n", -1))
         {
@@ -2449,6 +2626,64 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         return text;
     }
 
+    private RichTextView bubbleText(String value, Color foreground, Color linkColor)
+    {
+        return richText(null, value, foreground, linkColor);
+    }
+
+    private RichTextView messageBody(TimelineEntry entry, Color foreground, Color linkColor)
+    {
+        String kind = entry.kind() == null ? "" : entry.kind();
+        boolean supportsHtml = "text".equals(kind) || "notice".equals(kind) || "emote".equals(kind);
+        String plain = formatBody(entry);
+        if (supportsHtml && entry.formattedBody() != null && !entry.formattedBody().isBlank())
+        {
+            List<RichTextParser.Span> spans = RichTextParser.parseHtml(entry.formattedBody());
+            if ("emote".equals(kind) && !spans.isEmpty())
+            {
+                List<RichTextParser.Span> prefixed = new ArrayList<>(spans.size() + 1);
+                prefixed.add(new RichTextParser.Span(
+                    "* ", false, true, false, false, false, null));
+                prefixed.addAll(spans);
+                spans = prefixed;
+            }
+            if (!spans.isEmpty())
+            {
+                return new RichTextView(
+                    spans, bubbleFont(), foreground, linkColor, palette.codeText,
+                    BUBBLE_WIDTH, this::openLink);
+            }
+        }
+        return richText(null, plain, foreground, linkColor);
+    }
+
+    private RichTextView richText(
+        String formattedHtml, String plain, Color foreground, Color linkColor)
+    {
+        List<RichTextParser.Span> spans = RichTextParser.forMessage(plain, formattedHtml);
+        return new RichTextView(
+            spans, bubbleFont(), foreground, linkColor, palette.codeText,
+            BUBBLE_WIDTH, this::openLink);
+    }
+
+    private static Font bubbleFont()
+    {
+        return new Font(Font.SANS_SERIF, Font.PLAIN, 14);
+    }
+
+    private void openLink(String href)
+    {
+        try
+        {
+            BrowserLauncher.openUrl(href);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            setNotice("Could not open link: "
+                + (e.getMessage() == null ? "browser launch failed" : e.getMessage()));
+        }
+    }
+
     private static String formatBody(TimelineEntry entry)
     {
         String body = entry.body() == null ? "" : entry.body();
@@ -2457,7 +2692,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         {
             case "text", "notice", "system", "redacted", "undecryptable" -> body;
             case "emote" -> "* " + body;
-            case "image" -> "[image] " + body;
+            case KIND_IMAGE -> "[image] " + body;
             case "file" -> "[file] " + body;
             case "audio" -> "[audio] " + body;
             case "video" -> "[video] " + body;
@@ -2470,7 +2705,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private static String roomSubtitle(RoomSummary room)
     {
         String kind;
-        if ("invited".equals(room.membership()))
+        if (MEMBERSHIP_INVITED.equals(room.membership()))
         {
             kind = "Invitation";
         }
@@ -2482,7 +2717,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         {
             kind = "Room";
         }
-        return kind + "  ·  " + (room.encrypted() ? "End-to-end encrypted" : "Not encrypted");
+        return kind + META_SEPARATOR + (room.encrypted() ? "End-to-end encrypted" : "Not encrypted");
     }
 
     private static String timeLabel(Long timestamp)

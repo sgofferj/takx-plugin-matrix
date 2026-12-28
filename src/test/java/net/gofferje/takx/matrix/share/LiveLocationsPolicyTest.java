@@ -8,6 +8,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@SuppressWarnings({"PMD.UnitTestContainsTooManyAsserts", "PMD.AvoidDuplicateLiterals"})
 class LiveLocationsPolicyTest
 {
     private static final long NOW = 1_800_000_000_000L;
@@ -40,6 +41,18 @@ class LiveLocationsPolicyTest
         assertThat(bob.fixMs()).isEqualTo(NOW - 10_000);
         assertThat(bob.uid()).startsWith("odmatrix-live.").hasSize("odmatrix-live.".length() + 32);
         assertThat(bob.staleMs()).isEqualTo(NOW + 10 * 60_000 - 10_000);
+
+        List<LiveLocationsPolicy.LiveMarker> crossServer = LiveLocationsPolicy.markers(
+            shares,
+            "@alice:gofferje.net",
+            "gofferje.net",
+            Set.of("@frank:gofferje.net"),
+            Set.of("grace"),
+            NOW,
+            true);
+        assertThat(crossServer)
+            .extracting(LiveLocationsPolicy.LiveMarker::userId)
+            .containsExactlyInAnyOrder("@bob:gofferje.net", "@carol:other.net");
     }
 
     @Test

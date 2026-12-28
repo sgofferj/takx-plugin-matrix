@@ -24,8 +24,15 @@ import java.awt.Window;
 import java.util.Arrays;
 import java.util.List;
 
+@SuppressWarnings({
+    "PMD.CognitiveComplexity",
+    "PMD.GodClass",
+    "PMD.NonSerializableClass"
+})
 final class SecurityDialog extends JDialog
 {
+    private static final String UNKNOWN_VALUE = "unknown";
+
     private final MatrixWorkspaceController controller;
     private final UiPalette palette;
 
@@ -293,8 +300,8 @@ final class SecurityDialog extends JDialog
         if (updated == null)
         {
             deviceLabel.setText("Device: not signed in");
-            verificationLabel.setText("Verification: unknown");
-            recoveryLabel.setText("Recovery: unknown");
+            verificationLabel.setText("Verification: " + UNKNOWN_VALUE);
+            recoveryLabel.setText("Recovery: " + UNKNOWN_VALUE);
             flowMessage.setText(" ");
             updateEmojiGrid(List.of());
             decimalsLabel.setText(" ");
@@ -305,7 +312,7 @@ final class SecurityDialog extends JDialog
             return;
         }
         boolean secured = verificationSecured(updated);
-        deviceLabel.setText("This device: " + safe(updated.deviceId(), "unknown")
+        deviceLabel.setText("This device: " + safe(updated.deviceId(), UNKNOWN_VALUE)
             + (updated.crossSigningReady() ? "  ·  cross-signing ready" : ""));
         verificationLabel.setText("Verification: " + humanVerification(updated.verificationState()));
         verificationLabel.setForeground(secured ? palette.success : palette.warning);
@@ -354,7 +361,7 @@ final class SecurityDialog extends JDialog
         recoveryKeyField.setVisible(canRestore);
         restoreButton.setVisible(canRestore);
         enableRecoveryButton.setVisible("disabled".equals(updated.recoveryState())
-            || "unknown".equals(updated.recoveryState()));
+            || UNKNOWN_VALUE.equals(updated.recoveryState()));
         revalidate();
         repaint();
     }
@@ -455,13 +462,13 @@ final class SecurityDialog extends JDialog
     {
         if (state == null)
         {
-            return "unknown";
+            return UNKNOWN_VALUE;
         }
         return switch (state)
         {
             case "verified" -> "verified";
             case "unverified" -> "not verified";
-            default -> "unknown";
+            default -> UNKNOWN_VALUE;
         };
     }
 
@@ -469,14 +476,14 @@ final class SecurityDialog extends JDialog
     {
         if (state == null)
         {
-            return "unknown";
+            return UNKNOWN_VALUE;
         }
         return switch (state)
         {
             case "enabled" -> "enabled";
             case "incomplete" -> "needs recovery key";
             case "disabled" -> "not enabled";
-            default -> "unknown";
+            default -> UNKNOWN_VALUE;
         };
     }
 

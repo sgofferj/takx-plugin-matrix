@@ -11,6 +11,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
 class NativeSidecarTest
 {
     @TempDir

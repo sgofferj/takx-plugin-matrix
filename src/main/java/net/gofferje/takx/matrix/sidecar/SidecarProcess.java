@@ -21,10 +21,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** A supervised request/response connection to one native Matrix sidecar process. */
+@SuppressWarnings("PMD.GuardLogStatement")
 public final class SidecarProcess implements AutoCloseable
 {
     private static final Logger LOG = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
-    private static final int MAX_RESPONSE_CHARS = 64 * 1024;
+    private static final int MAX_RESPONSE_CHARS = 2 * 1024 * 1024;
     private static final int MAX_REQUEST_BYTES = 60 * 1024;
 
     private final ObjectMapper mapper;
@@ -138,9 +139,13 @@ public final class SidecarProcess implements AutoCloseable
         try (BufferedReader reader = new BufferedReader(
             new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8)))
         {
-            String line;
-            while ((line = reader.readLine()) != null)
+            while (true)
             {
+                String line = reader.readLine();
+                if (line == null)
+                {
+                    break;
+                }
                 if (line.length() > MAX_RESPONSE_CHARS)
                 {
                     LOG.warn("Matrix sidecar exceeded the protocol response limit; stopping it");

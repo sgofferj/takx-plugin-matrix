@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sgofferj/takx-plugin-matrix/protocol/v1/schemas/timeline-entry.schema.json",
+  "title": "TimelineEntry",
+  "type": "object",
+  "required": [
+    "itemId", "senderId", "senderName", "timestampMs", "kind", "body", "own",
+    "sendState", "mediaAvailable", "cotAvailable", "reactions"
+  ],
+  "properties": {
+    "itemId": { "type": "string" },
+    "eventId": { "type": ["string", "null"] },
+    "senderId": { "type": "string" },
+    "senderName": { "type": "string" },
+    "timestampMs": { "type": "integer", "minimum": 0 },
+    "kind": {
+      "enum": [
+        "text", "notice", "emote", "image", "file", "audio", "video", "location",
+        "live_location", "system", "redacted", "undecryptable", "unsupported"
+      ]
+    },
+    "body": { "type": "string", "maxLength": 16000 },
+    "formattedBody": { "type": ["string", "null"], "maxLength": 16000 },
+    "own": { "type": "boolean" },
+    "sendState": { "enum": ["sent", "sending", "failed"] },
+    "fileName": { "type": ["string", "null"] },
+    "mimeType": { "type": ["string", "null"] },
+    "mediaSize": { "type": ["integer", "null"], "minimum": 0 },
+    "mediaAvailable": { "type": "boolean" },
+    "cotAvailable": { "type": "boolean" },
+    "locationLat": { "type": ["number", "null"] },
+    "locationLon": { "type": ["number", "null"] },
+    "locationAccuracy": { "type": ["number", "null"] },
+    "locationTs": { "type": ["integer", "null"] },
+    "reactions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "count", "own"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "count": { "type": "integer", "minimum": 0 },
+          "own": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

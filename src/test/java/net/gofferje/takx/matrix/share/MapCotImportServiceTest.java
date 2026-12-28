@@ -16,6 +16,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@SuppressWarnings({"PMD.UnitTestContainsTooManyAsserts", "PMD.AvoidDuplicateLiterals"})
 class MapCotImportServiceTest
 {
     private static final String COT = "<event version=\"2.0\" uid=\"map-1\" type=\"a-f-G\" "
@@ -32,8 +33,7 @@ class MapCotImportServiceTest
         IMapObjectManager mapObjects = mock(IMapObjectManager.class);
         IContactManager contacts = mock(IContactManager.class);
         when(receiver.cotEventReceived(any())).thenReturn(CompletableFuture.completedFuture(ImportResult.SUCCESS));
-        MapCotImportService service = new MapCotImportService(receiver, mapObjects, contacts);
-        try
+        try (MapCotImportService service = new MapCotImportService(receiver, mapObjects, contacts))
         {
             MapCotImportService.Outcome outcome = service.importNow(
                 COT, "@bob:gofferje.net", "Bob", "@alice:gofferje.net");
@@ -52,10 +52,6 @@ class MapCotImportServiceTest
             assertThat(sent.getDetail().getFirstChildByName("remarks").getInnerText())
                 .startsWith("Shared by Bob (@bob:gofferje.net) over Matrix\noriginal");
         }
-        finally
-        {
-            service.close();
-        }
     }
 
     @Test
@@ -64,18 +60,13 @@ class MapCotImportServiceTest
         ICotEventReceiver receiver = mock(ICotEventReceiver.class);
         IMapObjectManager mapObjects = mock(IMapObjectManager.class);
         IContactManager contacts = mock(IContactManager.class);
-        MapCotImportService service = new MapCotImportService(receiver, mapObjects, contacts);
-        try
+        try (MapCotImportService service = new MapCotImportService(receiver, mapObjects, contacts))
         {
             MapCotImportService.Outcome outcome = service.showOwnNow(COT);
             assertThat(outcome.imported()).isFalse();
             assertThat(outcome.latitude()).isEqualTo(60.169857);
             assertThat(outcome.longitude()).isEqualTo(24.938379);
             assertThat(outcome.message()).contains("showing its shared position");
-        }
-        finally
-        {
-            service.close();
         }
     }
 
@@ -85,8 +76,7 @@ class MapCotImportServiceTest
         ICotEventReceiver receiver = mock(ICotEventReceiver.class);
         IMapObjectManager mapObjects = mock(IMapObjectManager.class);
         IContactManager contacts = mock(IContactManager.class);
-        MapCotImportService service = new MapCotImportService(receiver, mapObjects, contacts);
-        try
+        try (MapCotImportService service = new MapCotImportService(receiver, mapObjects, contacts))
         {
             MapCotImportService.Outcome otherServer = service.importNow(
                 COT, "@bob:other.net", "Bob", "@alice:gofferje.net");
@@ -95,10 +85,11 @@ class MapCotImportServiceTest
             MapCotImportService.Outcome markup = service.importNow(
                 "<!DOCTYPE event><event/>", "@bob:gofferje.net", "Bob", "@alice:gofferje.net");
             assertThat(markup.imported()).isFalse();
-        }
-        finally
-        {
-            service.close();
+            when(receiver.cotEventReceived(any())).thenReturn(
+                CompletableFuture.completedFuture(ImportResult.SUCCESS));
+            MapCotImportService.Outcome override = service.importNow(
+                COT, "@bob:other.net", "Bob", "@alice:gofferje.net", true);
+            assertThat(override.imported()).isTrue();
         }
     }
 }

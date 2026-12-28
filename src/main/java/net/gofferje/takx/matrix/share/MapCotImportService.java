@@ -15,12 +15,20 @@ import javax.swing.SwingUtilities;
 import java.lang.invoke.MethodHandles;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /** Explicit "On map" import of Matrix-shared map items into TAKX (never TAK Server). */
+@SuppressWarnings({
+    "PMD.AvoidCatchingGenericException",
+    "PMD.CognitiveComplexity",
+    "PMD.GuardLogStatement",
+    "PMD.UseObjectForClearerAPI"
+})
 public final class MapCotImportService implements AutoCloseable
 {
     private static final Logger LOG = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -68,9 +76,21 @@ public final class MapCotImportService implements AutoCloseable
         String ownUserId,
         Consumer<Outcome> callback)
     {
+        importCotAsync(cotXml, senderId, senderName, ownUserId, false, callback);
+    }
+
+    public void importCotAsync(
+        String cotXml,
+        String senderId,
+        String senderName,
+        String ownUserId,
+        boolean allowOtherServer,
+        Consumer<Outcome> callback)
+    {
         executor.execute(() ->
         {
-            Outcome outcome = importNow(cotXml, senderId, senderName, ownUserId);
+            Outcome outcome = importNow(
+                cotXml, senderId, senderName, ownUserId, allowOtherServer);
             SwingUtilities.invokeLater(() -> callback.accept(outcome));
         });
     }
@@ -85,6 +105,16 @@ public final class MapCotImportService implements AutoCloseable
     }
 
     Outcome importNow(String cotXml, String senderId, String senderName, String ownUserId)
+    {
+        return importNow(cotXml, senderId, senderName, ownUserId, false);
+    }
+
+    Outcome importNow(
+        String cotXml,
+        String senderId,
+        String senderName,
+        String ownUserId,
+        boolean allowOtherServer)
     {
         InboundCotPolicy.Refusal markup = InboundCotPolicy.validateMarkup(cotXml);
         if (markup != null)
@@ -120,7 +150,8 @@ public final class MapCotImportService implements AutoCloseable
             ownUid,
             contact,
             existing != null,
-            placedBy);
+            placedBy,
+            allowOtherServer);
         if (refusal != null)
         {
             return refused(refusal);
@@ -151,7 +182,7 @@ public final class MapCotImportService implements AutoCloseable
             Thread.currentThread().interrupt();
             return new Outcome(false, "Map item import was interrupted", uid);
         }
-        catch (Exception e)
+        catch (ExecutionException | TimeoutException | RuntimeException e)
         {
             LOG.warn("Could not import Matrix map item: {}", e.getClass().getSimpleName());
             return new Outcome(false, "Could not import the map item", uid);

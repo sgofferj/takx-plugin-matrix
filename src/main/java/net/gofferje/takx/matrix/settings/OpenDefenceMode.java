@@ -8,20 +8,20 @@ public enum OpenDefenceMode
     SEND_ONLY("Send only", false, true),
     FULL("Send and receive", true, true);
 
-    private final String label;
+    private final String displayLabel;
     private final boolean receive;
     private final boolean send;
 
-    OpenDefenceMode(String label, boolean receive, boolean send)
+    OpenDefenceMode(String displayLabel, boolean receive, boolean send)
     {
-        this.label = label;
+        this.displayLabel = displayLabel;
         this.receive = receive;
         this.send = send;
     }
 
     public String label()
     {
-        return label;
+        return displayLabel;
     }
 
     public boolean allowsReceive()
@@ -53,6 +53,6 @@ public enum OpenDefenceMode
     @Override
     public String toString()
     {
-        return label;
+        return displayLabel;
     }
 }

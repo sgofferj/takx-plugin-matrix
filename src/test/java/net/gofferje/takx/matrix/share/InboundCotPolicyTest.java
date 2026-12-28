@@ -8,6 +8,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@SuppressWarnings({"PMD.UnitTestContainsTooManyAsserts", "PMD.AvoidDuplicateLiterals"})
 class InboundCotPolicyTest
 {
     private static final String OWN = "@alice:gofferje.net";
@@ -46,6 +47,9 @@ class InboundCotPolicyTest
         assertThat(InboundCotPolicy.validateEvent(
             "a-f-G", "h-e", "uid-1", "@bob:other.net", OWN, "self", false, false, null))
             .isEqualTo(InboundCotPolicy.Refusal.OTHER_SERVER);
+        assertThat(InboundCotPolicy.validateEvent(
+            "a-f-G", "h-e", "uid-1", "@bob:other.net", OWN, "self", false, false, null, true))
+            .isNull();
         assertThat(InboundCotPolicy.validateEvent(
             "a-f-G", "h-e", "self", SENDER, OWN, "self", false, false, null))
             .isEqualTo(InboundCotPolicy.Refusal.OWN_MARKER);

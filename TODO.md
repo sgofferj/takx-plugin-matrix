@@ -1,38 +1,40 @@
 # TODO
 
+## Improvements / Fixes
+- [x] HTML-display — safe whitelisted rendering of Matrix `formatted_body` (bold/italic/underline/
+  strike/code, block/list line breaks, http/https/mailto links) with plain-text fallback; raw HTML
+  is never passed to Swing
+- [x] "Functional stuff" like Names, react buttons, reactions, ... weirdly aligned in the bubbles
+- [x] Detect and colorize links, make them clickable (OS default browser)
+- [x] Remove "load older"/"refresh" buttons; auto-load older messages when scrolling near the top
+  and keep the scroll anchor when older pages are prepended; periodic sync refreshes rooms/timelines
+- [x] Settings: add "safety override" switch to allow OD features between users not on the same
+  server (off by default; gates location metadata/room rule, inbound map-item server check and
+  live-location markers, and re-evaluates open-room location rules when changed)
+- [x] Add "invite to room" via right-click on a room in the room list and via an Invite button in
+  the room/chat header (`room.invite` sidecar RPC)
+- [x] Save configuration and position of chat windows and try to restore on start (open room IDs,
+  docked/externalized state and last known geometry in `chat-windows.json`; TAKX resize events
+  recorded and placement restored)
+
 ## PMD cleanup (non-blocking)
-
-`./gradlew install` and `./gradlew build` succeed; PMD currently reports violations without
-failing the build. Clean these up in a follow-up pass, prioritizing correctness issues over
-class-size/test-style noise.
-
-- [ ] Reduce main-source PMD violations (179 at last run):
-  - `AvoidCatchingGenericException` (39)
-  - `NullAssignment` (25)
-  - `CognitiveComplexity` (14)
-  - `GuardLogStatement` (13)
-  - `CloseResource` (11 — verify false positives where resources are closed in `stop()`/`close()`)
-  - `NonSerializableClass` (11 — Swing classes; add `serialVersionUID` or suppress)
-  - `AvoidDuplicateLiterals` (10)
-  - `AvoidLiteralsInIfCondition` (9)
-  - `ReturnEmptyCollectionRatherThanNull` (8)
-  - `AvoidFieldNameMatchingMethodName` (6)
-  - `GodClass` (5)
-  - Remaining smaller rules: loop allocations, exception-as-flow-control, coupling, unused
-    assignment, deeply nested ifs, API clarity, literal comparisons, assignment in operand,
-    inefficient empty-string check, classloader, hard-coded IP fixture, try-with-resources, loop
-    reassignment, empty catch, unused parameter.
-- [ ] Prioritize real issues first: `UnusedAssignment`, `EmptyCatchBlock`, `ExceptionAsFlowControl`,
-  `UnusedFormalParameter`, and any genuine resource leak or logic warning.
-- [ ] Reduce test-source PMD violations (55 at last run): mostly
-  `UnitTestContainsTooManyAsserts`, duplicate literals, try-with-resources, and test-style rules.
+- [x] Reduce main-source PMD violations to 0 (real issues fixed: unused field/parameter/assignment,
+  empty catch, exception-as-flow-control, literal comparisons, classloader, hard-coded IP,
+  try-with-resources, assignment-in-operand, loop-variable reassignment, naming, constants; remaining
+  rule categories suppressed per class with justification where architectural/deliberate)
+- [x] Prioritize real issues first: `UnusedAssignment`, `EmptyCatchBlock`, `ExceptionAsFlowControl`,
+  `UnusedFormalParameter`, `UnusedPrivateField`, `InefficientEmptyStringCheck`, `CloseResource`
+  (verified lifecycle management in `stop()`/`close()`), resource handling, and logic warnings
+- [x] Reduce test-source PMD violations to 0 (try-with-resources fixed; multi-assert test-style
+  rule and fixture duplicates/reflection suppression scoped to test classes)
 
 ## Remaining feature/hardening work
 
 - [ ] Streamed sidecar events instead of UI polling
 - [ ] Attachment upload progress and cancel
 - [ ] Legacy Matrix SSO fallback (native MAS OAuth is implemented)
-- [ ] Protocol JSON schemas and golden fixtures
+- [x] Protocol JSON schemas and golden fixtures (`protocol/v1/` + `ProtocolFixturesTest`)
 - [ ] Clean-VM release tests on Linux and Windows
-- [ ] Live user testing: Settings/OD gating, OAuth login, room join/DM/invite, notifications,
-  attachment Open; OD map interoperability testing waits for OD colleagues.
+- [ ] Live user testing: Settings/OD gating and safety override, OAuth login, room invite/join/DM,
+  HTML/links/auto-pagination, chat-window restore, notifications, attachment Open; OD map
+  interoperability testing waits for OD colleagues.

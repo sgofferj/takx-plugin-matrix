@@ -32,14 +32,20 @@ implemented; this is not yet a complete Matrix client.
 - Settings dialog with **Interface mode** (Element: combined room list + chat workspace; TAKX:
   room-list-only Matrix panel plus separate TAKX-dockable chat panels docked into the TAKX frame by
   default, multiple chats open at once), an **OpenDefence Matrix compatibility** selector (Off by
-  default, Receive only, Send only, Send and receive), and an optional TAKX notification for new
-  messages in other rooms
+  default, Receive only, Send only, Send and receive), a separate **safety override** switch (off by
+  default) that allows OpenDefence location/map-item/live-location features with members on other
+  Matrix servers, and an optional TAKX notification for new messages in other rooms
 - Matrix room and account avatars fetched through the sidecar as bounded, safely re-encoded 96×96
   PNG thumbnails and cached locally; initials avatars are the fallback
-- Cached/live room timelines rendered as message bubbles with day separators, sender grouping and
-  plain text (Matrix HTML is never rendered); older-message pagination; message reactions shown as
-  clickable chips with a React picker/custom entry; membership/profile changes show the exact
-  change text
+- Cached/live room timelines rendered as message bubbles with day separators, sender grouping,
+  safely rendered Matrix HTML (`formatted_body`: bold/italic/underline/strike/code, block/list line
+  breaks and clickable links) with plain-text fallback, automatic link detection/colouring for
+  plain messages (opens in the OS default browser), and older-message auto-pagination when scrolling
+  near the top; message reactions shown as left-aligned clickable chips with a React picker/custom
+  entry; membership/profile changes show the exact change text
+- Invite users to joined rooms from the room header button or the room-list right-click menu
+- TAKX-mode chat windows remember which rooms were open, their docked/externalized state and last
+  known geometry, and try to restore them after sign-in/restart
 - Text sending through the Matrix SDK send queue; sending/sent/failed states in the timeline
 - Attachment handling: send images and arbitrary files (up to 50 MiB) from the composer with an
   optional caption; images are sent as `m.image` with safely generated 320 px thumbnails, other
@@ -95,7 +101,7 @@ restart TAKX. Linux and Windows release jars are unsigned CIV builds.
 
 - Attachment hardening (large/malicious media fixtures, transfer progress/cancel)
 - Dependency/SBOM checks, automated CI assembly of full plugin archives, and clean-VM smoke tests
-- Streamed sidecar events instead of UI polling, request cancellation, and protocol schema fixtures
+- Streamed sidecar events instead of UI polling and request cancellation
 - Legacy Matrix SSO fallback (native MAS OAuth is implemented)
 - Live end-to-end OAuth and verification/recovery testing against designated test accounts
 - Later ODMatrix compatibility: optional KML/KMZ/GPX overlay import, calls and polls (out of the
@@ -146,6 +152,7 @@ cargo test --locked
 ## Documentation
 
 - [IPC protocol](protocol/README.md)
+- [Protocol schemas and golden fixtures](protocol/v1/README.md)
 - Implementation notes and architecture details are documented inline in the source tree.
 
 ## Development test environment

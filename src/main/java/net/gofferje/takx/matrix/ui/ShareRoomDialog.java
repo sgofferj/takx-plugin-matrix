@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /** Matrix room picker for sharing a TAKX map item as an ODMatrix-compatible location message. */
+@SuppressWarnings("PMD.NonSerializableClass")
 final class ShareRoomDialog extends JDialog
 {
     private final UiPalette palette;

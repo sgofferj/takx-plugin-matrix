@@ -8,6 +8,7 @@ import java.awt.image.BufferedImage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
 class AvatarIconTest
 {
     @Test

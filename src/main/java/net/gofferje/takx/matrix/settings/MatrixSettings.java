@@ -13,14 +13,23 @@ import java.nio.file.StandardCopyOption;
 public record MatrixSettings(
     OpenDefenceMode openDefenceMode,
     boolean notifyNewMessages,
-    InterfaceMode interfaceMode)
+    InterfaceMode interfaceMode,
+    boolean odAllowOtherServers)
 {
     public static final MatrixSettings DEFAULTS = new MatrixSettings(
-        OpenDefenceMode.OFF, true, InterfaceMode.ELEMENT);
+        OpenDefenceMode.OFF, true, InterfaceMode.ELEMENT, false);
 
     public MatrixSettings(OpenDefenceMode openDefenceMode, boolean notifyNewMessages)
     {
-        this(openDefenceMode, notifyNewMessages, InterfaceMode.ELEMENT);
+        this(openDefenceMode, notifyNewMessages, InterfaceMode.ELEMENT, false);
+    }
+
+    public MatrixSettings(
+        OpenDefenceMode openDefenceMode,
+        boolean notifyNewMessages,
+        InterfaceMode interfaceMode)
+    {
+        this(openDefenceMode, notifyNewMessages, interfaceMode, false);
     }
 
     public MatrixSettings
@@ -42,9 +51,10 @@ public record MatrixSettings(
             boolean notify = root.path("notifyNewMessages").asBoolean(true);
             InterfaceMode interfaceMode = InterfaceMode.parse(
                 root.path("interfaceMode").asText("ELEMENT"));
-            return new MatrixSettings(mode, notify, interfaceMode);
+            boolean allowOtherServers = root.path("odAllowOtherServers").asBoolean(false);
+            return new MatrixSettings(mode, notify, interfaceMode, allowOtherServers);
         }
-        catch (IOException | RuntimeException ignored)
+        catch (IOException | IllegalArgumentException ignored)
         {
             return DEFAULTS;
         }
@@ -57,6 +67,7 @@ public record MatrixSettings(
         root.put("openDefenceMode", safe.openDefenceMode().name());
         root.put("notifyNewMessages", safe.notifyNewMessages());
         root.put("interfaceMode", safe.interfaceMode().name());
+        root.put("odAllowOtherServers", safe.odAllowOtherServers());
         Path parent = file.toAbsolutePath().getParent();
         if (parent != null)
         {

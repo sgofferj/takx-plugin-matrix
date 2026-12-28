@@ -6,7 +6,9 @@ stdin/stdout. stdout is reserved for protocol messages; logs go to stderr.
 Protocol name: `takx-matrix/1`.
 
 The sidecar is launched with `--data-dir <user-vfs-matrix-directory>`. Requests are currently limited
-to 60 KiB in Java and frames to 64 KiB in Rust. The sidecar returns an error for oversized frames.
+to 60 KiB in Java and request frames to 64 KiB in Rust. Responses are capped at 2 MiB by the Java
+reader (large enough for timeline snapshots with formatted text); the sidecar returns an error for
+oversized request frames. Protocol schemas and golden fixtures live under `protocol/v1/`.
 
 ## Implemented methods
 
@@ -47,26 +49,29 @@ data directory and refuses to start a second writer for the same account.
 - `rooms.list` → connection state and joined/invited room summaries (including `avatarUrl`).
 - `room.open` `{roomId}` → open the room's live timeline, load the newest page and mark it read.
 - `room.join` `{roomIdOrAlias}` → join a room by `!room:server` ID or `#alias:server`.
+- `room.invite` `{roomId, userId}` → invite a Matrix user to a joined room.
 - `room.acceptInvite` `{roomId}` / `room.declineInvite` `{roomId}` → accept or decline a pending
   invitation.
 - `dm.create` `{userId}` → reuse the existing joined direct room or create a new encrypted DM.
-- `room.timeline` `{roomId}` → return plain-text timeline entries and send states, plus media
-  metadata (`file_name`, `mime_type`, `media_size`, `media_available`) for image/file/audio/video
-  messages, `cot_available` for `m.location` messages carrying a size-valid
-  `fi.opendefence.cot` extension, optional `location_lat/location_lon/location_accuracy/
-  location_ts` parsed from `fi.opendefence.location` (the trailing `📍` fallback line is stripped
-  from displayed body text), and `reactions: [{key, count, own}]` aggregated from Matrix reactions.
-  Membership and profile events carry exact change text (for example “Alice … joined the room”,
-  “changed display name from … to …”). Raw CoT is deliberately not included in timeline snapshots
-  to stay within the 64 KiB frame limit.
+- `room.timeline` `{roomId}` → return plain-text timeline entries and send states, optional
+  Ruma-sanitized Matrix HTML in `formattedBody` (for text/notice/emote and media captions; capped at
+  16,000 chars), plus media metadata (`fileName`, `mimeType`, `mediaSize`, `mediaAvailable`) for
+  image/file/audio/video messages, `cotAvailable` for `m.location` messages carrying a size-valid
+  `fi.opendefence.cot` extension, optional `locationLat/locationLon/locationAccuracy/locationTs`
+  parsed from `fi.opendefence.location` (the trailing `📍` fallback line is stripped from displayed
+  body text), and `reactions: [{key, count, own}]` aggregated from Matrix reactions. Membership and
+  profile events carry exact change text (for example “Alice … joined the room”, “changed display
+  name from … to …”). Raw CoT is deliberately not included in timeline snapshots.
 - `room.paginate` `{roomId, count?}` → load an older timeline page.
-- `room.sendText` `{roomId, text, location?}` → queue a plain-text message through the SDK send
-  queue. Optional `location` is `{latitude, longitude, accuracy?}`; when present the sidecar
-  verifies the room is encrypted with all joined members on your homeserver, adds
-  `fi.opendefence.location` (`geo_uri`, `ts`) and the Element X `📍` fallback line on the upstream
-  cadence.
-- `room.locationRule` `{roomId}` → `{allowed}`: true only for a joined encrypted room whose joined
-  members are all on the signed-in user's homeserver.
+- `room.sendText` `{roomId, text, location?, allowOtherServers?}` → queue a plain-text message
+  through the SDK send queue. Optional `location` is `{latitude, longitude, accuracy?}`; when
+  present the sidecar verifies the room is encrypted with all joined members on your homeserver
+  (or, when `allowOtherServers` is true from the explicit Settings safety override, at least one
+  joined member), adds `fi.opendefence.location` (`geo_uri`, `ts`) and the Element X `📍` fallback
+  line on the upstream cadence.
+- `room.locationRule` `{roomId, allowOtherServers?}` → `{allowed}`: true only for a joined
+  encrypted room whose joined members are all on the signed-in user's homeserver, unless the
+  explicit safety override is enabled.
 - `liveLocations.list` `{}` → `{shares:[{userId, name, startMs, timeoutMs, geoUri, fixMs}]}` using
   the SDK per-room live-location observers; `geoUri`/`fixMs` may be null/0 before the first fix.
 - `room.sendMapItem` `{roomId, body, latitude, longitude, cotXml}` → queue an ODMatrix-compatible
@@ -95,9 +100,10 @@ data directory and refuses to start a second writer for the same account.
 - `avatars.fetch` `{mxcUrl}` → download a Matrix room/user avatar, safely decode and re-encode it as
   a bounded 96×96 PNG under the sidecar's private `avatars/` cache, and return `{path}`.
 
-Matrix event identifiers are capped by the SDK/Rust model. Timeline bodies are returned as plain text,
-never as HTML. The Java UI currently polls these read methods rather than receiving pushed
-notifications.
+Matrix event identifiers are capped by the SDK/Rust model. Timeline bodies are returned as plain text
+plus optional sanitized `formattedBody` HTML; the Java UI renders only a small whitelisted subset
+with clickable http/https/mailto links and never hands HTML to Swing. The Java UI currently polls
+these read methods rather than receiving pushed notifications.
 
 ### Security and verification
 
@@ -127,5 +133,5 @@ notifications.
 - `-32014` Matrix SDK/network/store error.
 - `-32015` local I/O error.
 
-Schemas and golden messages under `protocol/v1/` remain a later hardening task; current contract tests
-exercise the live sidecar process and Java DTO parsing.
+Schemas and golden messages under `protocol/v1/` document the envelope and core payloads; contract
+tests exercise the live sidecar process, Java DTO parsing, and the golden fixtures.

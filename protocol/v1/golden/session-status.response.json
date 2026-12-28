@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "configured": true,
+    "locked": false,
+    "authenticated": true,
+    "userId": "@alice:example.org",
+    "deviceId": "EXAMPLE_DEVICE",
+    "homeserver": "https://matrix.example.org/",
+    "connection": "online"
+  }
+}

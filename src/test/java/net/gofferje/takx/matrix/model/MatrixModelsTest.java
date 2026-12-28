@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
 class MatrixModelsTest
 {
     private final ObjectMapper mapper = new ObjectMapper();
@@ -51,6 +52,7 @@ class MatrixModelsTest
               "timestampMs": 1234,
               "kind": "image",
               "body": "Caption",
+              "formattedBody": "<b>Caption</b>",
               "own": false,
               "sendState": "sent",
               "fileName": "photo.png",
@@ -68,6 +70,7 @@ class MatrixModelsTest
               ]
             }
             """, TimelineEntry.class);
+        assertThat(entry.formattedBody()).isEqualTo("<b>Caption</b>");
         assertThat(entry.fileName()).isEqualTo("photo.png");
         assertThat(entry.mimeType()).isEqualTo("image/png");
         assertThat(entry.mediaSize()).isEqualTo(2048);

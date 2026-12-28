@@ -1,0 +1,34 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "roomId": "!ops:example.org",
+    "reachedStart": false,
+    "entries": [
+      {
+        "itemId": "item-1",
+        "eventId": "$event",
+        "senderId": "@bob:example.org",
+        "senderName": "Bob",
+        "timestampMs": 1799999999000,
+        "kind": "text",
+        "body": "Bold link https://example.org",
+        "formattedBody": "<b>Bold</b> <a href=\"https://example.org\">link</a>",
+        "own": false,
+        "sendState": "sent",
+        "fileName": null,
+        "mimeType": null,
+        "mediaSize": null,
+        "mediaAvailable": false,
+        "cotAvailable": false,
+        "locationLat": 60.169857,
+        "locationLon": 24.938379,
+        "locationAccuracy": 5.0,
+        "locationTs": 1799999998000,
+        "reactions": [
+          { "key": "👍", "count": 2, "own": true }
+        ]
+      }
+    ]
+  }
+}

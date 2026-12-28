@@ -10,15 +10,17 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /** Opens URLs and files with the system default application, including outside AWT Desktop support. */
-final class BrowserLauncher
+@SuppressWarnings({"PMD.AvoidCatchingGenericException", "PMD.AvoidInstantiatingObjectsInLoops"})
+public final class BrowserLauncher
 {
     private static final long LAUNCH_WAIT_SECONDS = 2;
+    private static final String OPEN_COMMAND = "open";
 
     private BrowserLauncher()
     {
     }
 
-    static void openUrl(String url) throws IOException
+    public static void openUrl(String url) throws IOException
     {
         if (tryDesktop(Desktop.Action.BROWSE,
             value -> Desktop.getDesktop().browse(URI.create(value)), url))
@@ -62,38 +64,10 @@ final class BrowserLauncher
         {
             try
             {
-                Process process = new ProcessBuilder(command)
-                    .redirectErrorStream(true)
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .start();
-                try
-                {
-                    process.getOutputStream().close();
-                }
-                catch (IOException ignored)
-                {
-                    // The process may have exited before its stdin could be closed.
-                }
-                boolean exited;
-                try
-                {
-                    exited = process.waitFor(LAUNCH_WAIT_SECONDS, TimeUnit.SECONDS);
-                }
-                catch (InterruptedException e)
-                {
-                    Thread.currentThread().interrupt();
-                    process.destroyForcibly();
-                    throw new IOException("Interrupted while opening the system application", e);
-                }
-                if (!exited)
+                if (launchCandidate(command))
                 {
                     return;
                 }
-                if (process.exitValue() == 0)
-                {
-                    return;
-                }
-                last = new IOException("Launcher " + command.get(0) + " exited with " + process.exitValue());
             }
             catch (IOException e)
             {
@@ -101,6 +75,43 @@ final class BrowserLauncher
             }
         }
         throw last;
+    }
+
+    private static boolean launchCandidate(List<String> command) throws IOException
+    {
+        ProcessBuilder builder = new ProcessBuilder(command)
+            .redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        Process process = builder.start();
+        try
+        {
+            process.getOutputStream().close();
+        }
+        catch (IOException ignored)
+        {
+            // The process may have exited before its stdin could be closed.
+        }
+        boolean exited;
+        try
+        {
+            exited = process.waitFor(LAUNCH_WAIT_SECONDS, TimeUnit.SECONDS);
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+            throw new IOException("Interrupted while opening the system application", e);
+        }
+        if (!exited)
+        {
+            return true;
+        }
+        if (process.exitValue() == 0)
+        {
+            return true;
+        }
+        throw new IOException(
+            "Launcher " + command.get(0) + " exited with " + process.exitValue());
     }
 
     static List<List<String>> urlCommands(String osName, String url)
@@ -114,7 +125,7 @@ final class BrowserLauncher
         }
         else if (os.contains("mac"))
         {
-            commands.add(List.of("open", url));
+            commands.add(List.of(OPEN_COMMAND, url));
         }
         else
         {
@@ -134,7 +145,7 @@ final class BrowserLauncher
         }
         else if (os.contains("mac"))
         {
-            commands.add(List.of("open", path));
+            commands.add(List.of(OPEN_COMMAND, path));
         }
         else
         {
@@ -147,8 +158,8 @@ final class BrowserLauncher
     {
         commands.add(List.of("xdg-open", value));
         commands.add(List.of("/usr/bin/xdg-open", value));
-        commands.add(List.of("gio", "open", value));
-        commands.add(List.of("/usr/bin/gio", "open", value));
+        commands.add(List.of("gio", OPEN_COMMAND, value));
+        commands.add(List.of("/usr/bin/gio", OPEN_COMMAND, value));
         commands.add(List.of("kde-open5", value));
         commands.add(List.of("kioclient5", "exec", value));
     }

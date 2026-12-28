@@ -15,6 +15,8 @@ public record RoomSummary(
     long unreadNotifications,
     Long latestTimestampMs)
 {
+    private static final String INVITED = "invited";
+
     public String displayLabel()
     {
         StringBuilder label = new StringBuilder(name == null || name.isBlank() ? roomId : name);
@@ -26,7 +28,7 @@ public record RoomSummary(
         {
             label.append("  [E2EE]");
         }
-        if ("invited".equals(membership))
+        if (INVITED.equals(membership))
         {
             label.append("  [INVITE]");
         }

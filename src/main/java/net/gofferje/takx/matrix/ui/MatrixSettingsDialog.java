@@ -26,6 +26,7 @@ public final class MatrixSettingsDialog extends JDialog
 {
     private final JComboBox<InterfaceMode> interfaceMode;
     private final JComboBox<OpenDefenceMode> odMode;
+    private final JCheckBox odAllowOtherServers;
     private final JCheckBox notifications;
 
     public MatrixSettingsDialog(
@@ -97,6 +98,27 @@ public final class MatrixSettingsDialog extends JDialog
         odNote.setFont(odNote.getFont().deriveFont(11f));
         odNote.setAlignmentX(LEFT_ALIGNMENT);
         form.add(odNote);
+        form.add(Box.createVerticalStrut(10));
+
+        odAllowOtherServers = new JCheckBox(
+            "Safety override: allow OpenDefence features with users on other servers",
+            safe.odAllowOtherServers());
+        odAllowOtherServers.setOpaque(false);
+        odAllowOtherServers.setForeground(palette.text);
+        odAllowOtherServers.setAlignmentX(LEFT_ALIGNMENT);
+        odAllowOtherServers.setToolTipText(
+            "Off by default. OpenDefence map items, location metadata and live locations "
+                + "normally stay within members on your own Matrix homeserver.");
+        form.add(odAllowOtherServers);
+        form.add(Box.createVerticalStrut(4));
+        JLabel overrideNote = new JLabel(
+            "<html>Disabled by default so tactical OpenDefence data cannot cross to users on "
+                + "other Matrix homeservers through room membership or federation. Enable only "
+                + "when you explicitly trust every member in those rooms.</html>");
+        overrideNote.setForeground(palette.muted);
+        overrideNote.setFont(overrideNote.getFont().deriveFont(11f));
+        overrideNote.setAlignmentX(LEFT_ALIGNMENT);
+        form.add(overrideNote);
         form.add(Box.createVerticalStrut(18));
 
         notifications = new JCheckBox(
@@ -123,7 +145,8 @@ public final class MatrixSettingsDialog extends JDialog
             MatrixSettings updated = new MatrixSettings(
                 selected == null ? OpenDefenceMode.OFF : selected,
                 notifications.isSelected(),
-                selectedInterface == null ? InterfaceMode.ELEMENT : selectedInterface);
+                selectedInterface == null ? InterfaceMode.ELEMENT : selectedInterface,
+                odAllowOtherServers.isSelected());
             dispose();
             if (onSave != null)
             {

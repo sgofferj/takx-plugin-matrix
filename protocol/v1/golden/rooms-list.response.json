@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "connection": "online",
+    "rooms": [
+      {
+        "roomId": "!ops:example.org",
+        "name": "Ops",
+        "avatarUrl": "mxc://example.org/roomavatar",
+        "isDirect": false,
+        "isEncrypted": true,
+        "membership": "joined",
+        "unreadMessages": 1,
+        "unreadNotifications": 2,
+        "latestTimestampMs": 1799999999000
+      }
+    ]
+  }
+}

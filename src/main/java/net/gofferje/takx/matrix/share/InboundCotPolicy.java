@@ -11,6 +11,11 @@ import java.util.Locale;
 import java.util.Set;
 
 /** Pure inbound ODMatrix map-item policy matching ODMatrix's CotRules. */
+@SuppressWarnings({
+    "PMD.CognitiveComplexity",
+    "PMD.GodClass",
+    "PMD.UseObjectForClearerAPI"
+})
 public final class InboundCotPolicy
 {
     public static final int MAX_COT_UTF8_BYTES = 16 * 1024;
@@ -44,16 +49,16 @@ public final class InboundCotPolicy
         OTHER_SERVER("Map items come in only from people on this server."),
         RATE("Too many map items from this person. Try again in a minute.");
 
-        private final String message;
+        private final String explanation;
 
-        Refusal(String message)
+        Refusal(String explanation)
         {
-            this.message = message;
+            this.explanation = explanation;
         }
 
         public String message()
         {
-            return message;
+            return explanation;
         }
     }
 
@@ -99,6 +104,22 @@ public final class InboundCotPolicy
         boolean exists,
         String placedBy)
     {
+        return validateEvent(type, how, uid, senderId, ownUserId, ownUid, contact, exists,
+            placedBy, false);
+    }
+
+    public static Refusal validateEvent(
+        String type,
+        String how,
+        String uid,
+        String senderId,
+        String ownUserId,
+        String ownUid,
+        boolean contact,
+        boolean exists,
+        String placedBy,
+        boolean allowOtherServer)
+    {
         if (type == null || type.isBlank())
         {
             return Refusal.KIND;
@@ -117,7 +138,7 @@ public final class InboundCotPolicy
         }
         String senderServer = serverPart(senderId);
         String ownServer = serverPart(ownUserId);
-        if (senderServer.isEmpty() || !senderServer.equals(ownServer))
+        if (!allowOtherServer && (senderServer.isEmpty() || !senderServer.equals(ownServer)))
         {
             return Refusal.OTHER_SERVER;
         }
@@ -241,7 +262,8 @@ public final class InboundCotPolicy
         }
         StringBuilder cleaned = new StringBuilder();
         int count = 0;
-        for (int offset = 0; offset < text.length() && count < maxChars; )
+        int offset = 0;
+        while (offset < text.length() && count < maxChars)
         {
             int codePoint = text.codePointAt(offset);
             offset += Character.charCount(codePoint);

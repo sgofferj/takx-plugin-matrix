@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 
 /** Places Element X live-location shares on the TAKX map via the internal CoT receiver only. */
+@SuppressWarnings({"PMD.AvoidCatchingGenericException", "PMD.GuardLogStatement"})
 public final class LiveLocationMarkerService
 {
     private static final Logger LOG = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -39,8 +40,20 @@ public final class LiveLocationMarkerService
         Set<String> takNamesLower,
         long nowMs)
     {
+        update(shares, me, server, takUserIds, takNamesLower, nowMs, false);
+    }
+
+    public synchronized void update(
+        List<LiveLocationShare> shares,
+        String me,
+        String server,
+        Set<String> takUserIds,
+        Set<String> takNamesLower,
+        long nowMs,
+        boolean allowOtherServers)
+    {
         List<LiveLocationsPolicy.LiveMarker> markers = LiveLocationsPolicy.markers(
-            shares, me, server, takUserIds, takNamesLower, nowMs);
+            shares, me, server, takUserIds, takNamesLower, nowMs, allowOtherServers);
         Set<String> current = new HashSet<>();
         for (LiveLocationsPolicy.LiveMarker marker : markers)
         {

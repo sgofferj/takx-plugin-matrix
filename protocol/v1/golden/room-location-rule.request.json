@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "room.locationRule",
+  "params": {
+    "roomId": "!ops:example.org",
+    "allowOtherServers": true
+  }
+}

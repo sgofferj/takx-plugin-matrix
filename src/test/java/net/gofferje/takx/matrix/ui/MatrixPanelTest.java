@@ -23,6 +23,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@SuppressWarnings({
+    "PMD.UnitTestContainsTooManyAsserts",
+    "PMD.AvoidCatchingThrowable",
+    "PMD.AvoidAccessibilityAlteration",
+    "PMD.AvoidDuplicateLiterals"
+})
 class MatrixPanelTest
 {
     @Test
@@ -170,6 +176,53 @@ class MatrixPanelTest
         {
             Files.deleteIfExists(avatarFile);
         }
+    }
+
+    @Test
+    void timelineRendersFormattedHtmlReactionsAndLocations() throws Exception
+    {
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() ->
+        {
+            try
+            {
+                MatrixPanel panel = new MatrixPanel();
+                panel.onStatus(new SessionStatus(
+                    true, false, true, "@alice:gofferje.net", "DEVICE",
+                    "https://matrix.gofferje.net/", "online"), null);
+                panel.onSettings(new MatrixSettings(
+                    OpenDefenceMode.FULL, true,
+                    net.gofferje.takx.matrix.settings.InterfaceMode.ELEMENT, true));
+                java.lang.reflect.Field roomField =
+                    MatrixPanel.class.getDeclaredField("selectedRoomId");
+                roomField.setAccessible(true);
+                roomField.set(panel, "!room:gofferje.net");
+                panel.onTimeline(new net.gofferje.takx.matrix.model.TimelineSnapshot(
+                    "!room:gofferje.net",
+                    List.of(
+                        new net.gofferje.takx.matrix.model.TimelineEntry(
+                            "item-1", "$event", "@alice:gofferje.net", "Alice",
+                            1_700_000_000_000L, "text",
+                            "Hello bold link",
+                            "<b>Hello</b> <a href=\"https://example.org\">link</a>",
+                            true, "sent", null, null, 0L, false, false,
+                            60.169857, 24.938379, 5.0, 1L,
+                            List.of(new net.gofferje.takx.matrix.model.ReactionSummary(
+                                "👍", 2, true)))),
+                    true), null);
+                panel.setSize(900, 620);
+                layoutRecursively(panel);
+                BufferedImage rendered = new BufferedImage(900, 620, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D graphics = rendered.createGraphics();
+                panel.paint(graphics);
+                graphics.dispose();
+            }
+            catch (Throwable error)
+            {
+                failure.set(error);
+            }
+        });
+        assertThat(failure.get()).isNull();
     }
 
     private static void layoutRecursively(Component component)

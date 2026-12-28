@@ -70,6 +70,7 @@ const CONNECTION_CONNECTING: u8 = 1;
 const CONNECTION_ONLINE: u8 = 2;
 const CONNECTION_ERROR: u8 = 3;
 const MAX_TEXT_CHARS: usize = 16_000;
+const MAX_FORMATTED_HTML_CHARS: usize = 16_000;
 const MAX_IDENTIFIER_CHARS: usize = 256;
 const PAGE_SIZE: u16 = 30;
 const MAX_PAGE_SIZE: u16 = 100;
@@ -228,6 +229,13 @@ struct CreateDmParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct InviteUserParams {
+    room_id: String,
+    user_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ToggleReactionParams {
     room_id: String,
     item_id: String,
@@ -238,6 +246,14 @@ struct ToggleReactionParams {
 #[serde(rename_all = "camelCase")]
 struct RoomParams {
     room_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocationRuleParams {
+    room_id: String,
+    #[serde(default)]
+    allow_other_servers: bool,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -256,6 +272,8 @@ struct SendTextParams {
     text: String,
     #[serde(default)]
     location: Option<LocationParams>,
+    #[serde(default)]
+    allow_other_servers: bool,
 }
 
 #[derive(Deserialize)]
@@ -276,6 +294,8 @@ struct SendAttachmentParams {
     caption: Option<String>,
     #[serde(default)]
     location: Option<LocationParams>,
+    #[serde(default)]
+    allow_other_servers: bool,
 }
 
 #[derive(Deserialize)]
@@ -386,6 +406,7 @@ impl AppState {
                     "room.locationRule",
                     "room.markRead",
                     "room.join",
+                    "room.invite",
                     "room.acceptInvite",
                     "room.declineInvite",
                     "dm.create",
@@ -464,7 +485,7 @@ impl AppState {
                 self.map_item_cot(params).await
             }
             "room.locationRule" => {
-                let params: RoomParams = parse_params(request.params.clone())?;
+                let params: LocationRuleParams = parse_params(request.params.clone())?;
                 self.location_rule(params).await
             }
             "liveLocations.list" => self.live_locations().await,
@@ -475,6 +496,10 @@ impl AppState {
             "room.join" => {
                 let params: JoinRoomParams = parse_params(request.params.clone())?;
                 self.join_room(params).await
+            }
+            "room.invite" => {
+                let params: InviteUserParams = parse_params(request.params.clone())?;
+                self.invite_user(params).await
             }
             "room.acceptInvite" => {
                 let params: RoomParams = parse_params(request.params.clone())?;
@@ -832,7 +857,7 @@ impl AppState {
         let mut extra_content = None;
         if let Some(location) = params.location {
             let (latitude, longitude, accuracy) = normalize_location(location)?;
-            if !room_allows_location_sharing(&room).await {
+            if !room_allows_location_sharing(&room, params.allow_other_servers).await {
                 return Err(AppError::InvalidParams(
                     "Location sharing is not allowed in this room".to_owned(),
                 ));
@@ -961,7 +986,7 @@ impl AppState {
         let mut extra_content = None;
         if let Some(location) = params.location {
             let (latitude, longitude, accuracy) = normalize_location(location)?;
-            if !room_allows_location_sharing(&room).await {
+            if !room_allows_location_sharing(&room, params.allow_other_servers).await {
                 return Err(AppError::InvalidParams(
                     "Location sharing is not allowed in this room".to_owned(),
                 ));
@@ -1169,7 +1194,7 @@ impl AppState {
         ))
     }
 
-    async fn location_rule(&self, params: RoomParams) -> Result<Value, AppError> {
+    async fn location_rule(&self, params: LocationRuleParams) -> Result<Value, AppError> {
         validate_room_id(&params.room_id)?;
         let inner = self.inner.lock().await;
         let active = inner.active()?;
@@ -1179,7 +1204,9 @@ impl AppState {
             .client
             .get_room(&room_id)
             .ok_or_else(|| AppError::Room("Room is not available".to_owned()))?;
-        Ok(json!({ "allowed": room_allows_location_sharing(&room).await }))
+        Ok(json!({
+            "allowed": room_allows_location_sharing(&room, params.allow_other_servers).await
+        }))
     }
 
     async fn live_locations(&self) -> Result<Value, AppError> {
@@ -1292,6 +1319,43 @@ impl AppState {
         Ok(json!({
             "roomId": room.room_id().to_string(),
             "joined": true
+        }))
+    }
+
+    async fn invite_user(&self, params: InviteUserParams) -> Result<Value, AppError> {
+        validate_room_id(&params.room_id)?;
+        validate_identifier(&params.user_id, "user ID")?;
+        let user_id = OwnedUserId::try_from(params.user_id.as_str())
+            .map_err(|_| AppError::InvalidParams("Invalid Matrix user ID".to_owned()))?;
+        let inner = self.inner.lock().await;
+        let active = inner.active()?;
+        if active
+            .client
+            .user_id()
+            .is_some_and(|current| current.as_str() == user_id.as_str())
+        {
+            return Err(AppError::InvalidParams(
+                "You cannot invite yourself to a room".to_owned(),
+            ));
+        }
+        let room_id = RoomId::parse(&params.room_id)
+            .map_err(|_| AppError::InvalidParams("Invalid room ID".to_owned()))?;
+        let room = active
+            .client
+            .get_room(&room_id)
+            .ok_or_else(|| AppError::Room("Room is not available".to_owned()))?;
+        if room.state() != RoomState::Joined {
+            return Err(AppError::Room(
+                "Users can only be invited to a joined room".to_owned(),
+            ));
+        }
+        room.invite_user_by_id(&user_id)
+            .await
+            .map_err(matrix_error("Could not invite the user"))?;
+        Ok(json!({
+            "invited": true,
+            "roomId": room_id.to_string(),
+            "userId": user_id.to_string()
         }))
     }
 
@@ -2441,6 +2505,7 @@ async fn snapshot_from_timeline(
         if kind == "reaction" {
             continue;
         }
+        let formatted_body = formatted_html(event.content());
         let sender = event.sender().to_string();
         let sender_name = match event.sender_profile() {
             TimelineDetails::Ready(profile) => profile
@@ -2472,6 +2537,7 @@ async fn snapshot_from_timeline(
             timestamp_ms: i64::from(event.timestamp().0).max(0) as u64,
             kind: kind.to_owned(),
             body: truncate_chars(&body, MAX_TEXT_CHARS),
+            formatted_body,
             own: event.is_own(),
             send_state: send_state.to_owned(),
             file_name,
@@ -2587,6 +2653,36 @@ fn describe_content(content: &TimelineItemContent) -> (&'static str, String) {
                 .to_owned(),
         ),
     }
+}
+
+fn formatted_html(content: &TimelineItemContent) -> Option<String> {
+    use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+    use matrix_sdk_ui::timeline::MsgLikeKind;
+
+    let TimelineItemContent::MsgLike(msg_like) = content else {
+        return None;
+    };
+    let MsgLikeKind::Message(message) = &msg_like.kind else {
+        return None;
+    };
+    let formatted = match message.msgtype() {
+        MessageType::Text(content) => content.formatted.as_ref(),
+        MessageType::Notice(content) => content.formatted.as_ref(),
+        MessageType::Emote(content) => content.formatted.as_ref(),
+        MessageType::Image(content) => content.formatted.as_ref(),
+        MessageType::File(content) => content.formatted.as_ref(),
+        MessageType::Audio(content) => content.formatted.as_ref(),
+        MessageType::Video(content) => content.formatted.as_ref(),
+        _ => None,
+    }?;
+    if formatted.format != MessageFormat::Html {
+        return None;
+    }
+    let body = formatted.body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(body, MAX_FORMATTED_HTML_CHARS))
 }
 
 fn describe_membership_change(change: &matrix_sdk_ui::timeline::RoomMembershipChange) -> String {
@@ -3456,7 +3552,7 @@ fn distance_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     2.0 * EARTH_M * a.clamp(0.0, 1.0).sqrt().asin()
 }
 
-async fn room_allows_location_sharing(room: &Room) -> bool {
+async fn room_allows_location_sharing(room: &Room, allow_other_servers: bool) -> bool {
     if room.state() != RoomState::Joined || !room.encryption_state().is_encrypted() {
         return false;
     }
@@ -3464,9 +3560,10 @@ async fn room_allows_location_sharing(room: &Room) -> bool {
     match room.members_no_sync(RoomMemberships::JOIN).await {
         Ok(members) => {
             !members.is_empty()
-                && members
-                    .iter()
-                    .all(|member| member.user_id().server_name().as_str() == own_server)
+                && (allow_other_servers
+                    || members
+                        .iter()
+                        .all(|member| member.user_id().server_name().as_str() == own_server))
         }
         Err(_) => false,
     }
@@ -3607,6 +3704,7 @@ mod tests {
         assert!(capabilities.contains("auth.oauthFinish"));
         assert!(capabilities.contains("auth.oauthCancel"));
         assert!(capabilities.contains("room.join"));
+        assert!(capabilities.contains("room.invite"));
         assert!(capabilities.contains("room.acceptInvite"));
         assert!(capabilities.contains("room.declineInvite"));
         assert!(capabilities.contains("dm.create"));

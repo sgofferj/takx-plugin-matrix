@@ -12,10 +12,14 @@ import java.util.Locale;
 import java.util.Set;
 
 /** Derives login defaults from configured TAK servers, with no hard-coded deployment. */
+@SuppressWarnings({"PMD.AvoidCatchingGenericException", "PMD.CognitiveComplexity", "PMD.GodClass"})
 public final class TakServerDefaults
 {
     private static final Set<String> SERVICE_LABELS = Set.of(
         "tak", "mtls", "tls", "ssl", "takserver", "gateway", "api", "server", "od", "edge");
+    private static final int MIN_LABELS = 2;
+    private static final int MAX_LABELS = 253;
+    private static final int MAX_LABEL_LENGTH = 63;
 
     private TakServerDefaults()
     {
@@ -117,20 +121,20 @@ public final class TakServerDefaults
         {
             value = value.substring(0, value.length() - 1);
         }
-        if (value.isEmpty() || value.length() > 253
+        if (value.isEmpty() || value.length() > MAX_LABELS
             || value.indexOf(':') >= 0 || value.indexOf('[') >= 0
             || value.chars().anyMatch(Character::isISOControl))
         {
             return null;
         }
         String[] labels = value.split("\\.", -1);
-        if (labels.length < 2)
+        if (labels.length < MIN_LABELS)
         {
             return null;
         }
         for (String label : labels)
         {
-            if (label.isEmpty() || label.length() > 63
+            if (label.isEmpty() || label.length() > MAX_LABEL_LENGTH
                 || label.startsWith("-") || label.endsWith("-")
                 || !label.chars().allMatch(c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
             {

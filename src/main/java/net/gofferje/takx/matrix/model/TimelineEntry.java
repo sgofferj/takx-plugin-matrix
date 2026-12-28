@@ -13,6 +13,7 @@ public record TimelineEntry(
     long timestampMs,
     String kind,
     String body,
+    String formattedBody,
     boolean own,
     String sendState,
     String fileName,

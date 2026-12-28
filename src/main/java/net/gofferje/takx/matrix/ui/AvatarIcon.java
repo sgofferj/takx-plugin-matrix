@@ -13,7 +13,9 @@ import java.awt.geom.Ellipse2D;
 
 final class AvatarIcon extends JComponent
 {
-    private final String initials;
+    private static final int AVATAR_LETTERS = 2;
+
+    private final String initialLetters;
     private final Color color;
     private final int size;
     private final Image image;
@@ -25,7 +27,7 @@ final class AvatarIcon extends JComponent
 
     AvatarIcon(String name, Color color, int size, Image image)
     {
-        this.initials = initials(name);
+        this.initialLetters = initials(name);
         this.color = color;
         this.size = size;
         this.image = image;
@@ -50,7 +52,7 @@ final class AvatarIcon extends JComponent
             if (letter >= 0)
             {
                 builder.appendCodePoint(Character.toUpperCase(letter));
-                if (builder.codePointCount(0, builder.length()) == 2)
+                if (builder.codePointCount(0, builder.length()) == AVATAR_LETTERS)
                 {
                     break;
                 }
@@ -80,10 +82,10 @@ final class AvatarIcon extends JComponent
                 }
                 g.setFont(baseFont.deriveFont(Font.BOLD, Math.max(11f, size * 0.36f)));
                 FontMetrics metrics = g.getFontMetrics();
-                int width = metrics.stringWidth(initials);
+                int width = metrics.stringWidth(initialLetters);
                 int x = (size - width) / 2;
                 int y = (size - metrics.getHeight()) / 2 + metrics.getAscent();
-                g.drawString(initials, x, y);
+                g.drawString(initialLetters, x, y);
             }
         }
         finally

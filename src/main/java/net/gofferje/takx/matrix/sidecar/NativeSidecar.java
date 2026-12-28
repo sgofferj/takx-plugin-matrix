@@ -29,7 +29,7 @@ public final class NativeSidecar
     {
         String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
         String arch = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
-        if (!(arch.equals("amd64") || arch.equals("x86_64")))
+        if (!("amd64".equals(arch) || "x86_64".equals(arch)))
         {
             throw new IllegalStateException("Unsupported Matrix sidecar architecture: " + arch);
         }
@@ -123,6 +123,7 @@ public final class NativeSidecar
         catch (UnsupportedOperationException e)
         {
             // Windows ACLs are inherited from the per-user data directory.
+            return;
         }
     }
 
@@ -140,9 +141,13 @@ public final class NativeSidecar
         {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[8192];
-            int read;
-            while ((read = input.read(buffer)) >= 0)
+            while (true)
             {
+                int read = input.read(buffer);
+                if (read < 0)
+                {
+                    break;
+                }
                 if (read > 0)
                 {
                     digest.update(buffer, 0, read);

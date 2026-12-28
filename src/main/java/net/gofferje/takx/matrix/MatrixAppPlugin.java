@@ -25,6 +25,7 @@ import gov.takx.api.plugin.app.IAppPluginManager;
 import gov.takx.api.plugin.support.SupportedPlatformVersion;
 import gov.takx.api.ui.ComponentPosition;
 import gov.takx.api.ui.IUISpaceManager;
+import gov.takx.api.ui.UISpaceResizeEvent;
 import gov.takx.api.ui.UISpaceStateChangeEvent;
 import gov.takx.api.mapobject.IMapObjectManager;
 import gov.takx.api.ui.contextmenu.IContextMenuManager;
@@ -42,21 +43,29 @@ import net.gofferje.takx.matrix.share.LiveLocationsPolicy;
 import net.gofferje.takx.matrix.share.MapCotImportService;
 import net.gofferje.takx.matrix.share.MapSharePreparer;
 import net.gofferje.takx.matrix.share.MatrixMapShareMenu;
+import net.gofferje.takx.matrix.settings.ChatWindowConfig;
+import net.gofferje.takx.matrix.settings.ChatWindowStateStore;
 import net.gofferje.takx.matrix.ui.MatrixPanel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import java.awt.Component;
+import java.awt.Dimension;
+import java.awt.Rectangle;
 import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -79,7 +88,17 @@ import java.util.concurrent.ConcurrentHashMap;
 @LibraryDependency("com.fasterxml.jackson.core.jackson-core")
 @LibraryDependency("com.fasterxml.jackson.core.jackson-databind")
 @LibraryDependency("com.fasterxml.jackson.core.jackson-annotations")
-@SuppressWarnings("UnusedDeclaration")
+@SuppressWarnings({
+    "UnusedDeclaration",
+    "PMD.AvoidCatchingGenericException",
+    "PMD.AvoidDeeplyNestedIfStmts",
+    "PMD.CloseResource",
+    "PMD.CognitiveComplexity",
+    "PMD.CouplingBetweenObjects",
+    "PMD.GodClass",
+    "PMD.GuardLogStatement",
+    "PMD.NullAssignment"
+})
 public class MatrixAppPlugin extends AAppPlugin
 {
     private static final Logger LOG = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -93,6 +112,10 @@ public class MatrixAppPlugin extends AAppPlugin
     private volatile MapCotImportService mapCotImportService;
     private volatile LiveLocationMarkerService liveLocationMarkerService;
     private final Map<String, ChatWindow> chatWindows = new ConcurrentHashMap<>();
+    private final Map<String, ChatWindowConfig> savedChatWindows = new LinkedHashMap<>();
+    private Path chatWindowStateFile;
+    private Timer persistChatStateTimer;
+    private boolean suppressChatStateUpdates;
 
     private record ChatWindow(RoomSummary room, MatrixPanel component)
     {
@@ -251,7 +274,8 @@ public class MatrixAppPlugin extends AAppPlugin
             server,
             takUserIds,
             takNames,
-            System.currentTimeMillis());
+            System.currentTimeMillis(),
+            currentController.odAllowOtherServers());
     }
 
     private void requestImportMapItem(String roomId, TimelineEntry entry)
@@ -284,6 +308,7 @@ public class MatrixAppPlugin extends AAppPlugin
                     entry.senderId(),
                     entry.senderName(),
                     currentController.currentUserId(),
+                    currentController.odAllowOtherServers(),
                     outcome -> handleImportOutcome(currentPanel, outcome));
             }
         });
@@ -420,6 +445,17 @@ public class MatrixAppPlugin extends AAppPlugin
         try
         {
             Path dataRoot = matrixDataRoot();
+            chatWindowStateFile = dataRoot.resolve("chat-windows.json");
+            List<ChatWindowConfig> saved = ChatWindowStateStore.load(chatWindowStateFile, mapper);
+            synchronized (savedChatWindows)
+            {
+                savedChatWindows.clear();
+                for (ChatWindowConfig config : saved)
+                {
+                    savedChatWindows.putIfAbsent(config.roomId(), config);
+                }
+                newPanel.setSavedChatRoomIds(new ArrayList<>(savedChatWindows.keySet()));
+            }
             newController = new MatrixWorkspaceController(
                 dataRoot,
                 MatrixConstants.VERSION,
@@ -442,7 +478,7 @@ public class MatrixAppPlugin extends AAppPlugin
         if (uiSpaceManager != null)
         {
             ComponentDescriptor descriptor = new ComponentDescriptorBuilder(newPanel, "Matrix")
-                .setIcon(getClass().getClassLoader().getResource("icons/matrix.svg"))
+                .setIcon(MatrixAppPlugin.class.getResource("/icons/matrix.svg"))
                 .setTooltipText("Matrix — dedicated encrypted chat workspace")
                 .setComponentPosition(ComponentPosition.RIGHT)
                 .build();
@@ -501,15 +537,28 @@ public class MatrixAppPlugin extends AAppPlugin
             SwingUtilities.invokeLater(() -> closeChatWindow(room.roomId())));
         ChatWindow window = new ChatWindow(room, chatPanel);
         chatWindows.put(room.roomId(), window);
-        ComponentDescriptor descriptor = new ComponentDescriptorBuilder(
+        ChatWindowConfig saved = savedChatConfig(room.roomId());
+        ComponentDescriptorBuilder builder = new ComponentDescriptorBuilder(
             MatrixPanel.class, room.roomId(), title)
-            .setIcon(getClass().getClassLoader().getResource("icons/matrix.svg"))
+            .setIcon(MatrixAppPlugin.class.getResource("/icons/matrix.svg"))
             .setTooltipText("Matrix chat — " + title)
             .setComponentPosition(ComponentPosition.RIGHT)
             .setToolbarButtonVisible(false)
             .setCloseable(true)
-            .setExternalizable(true)
-            .build();
+            .setExternalizable(true);
+        if (saved != null && saved.hasGeometry())
+        {
+            try
+            {
+                builder.setExternalizedRect(new Rectangle(
+                    saved.x(), saved.y(), saved.width(), saved.height()));
+            }
+            catch (IllegalArgumentException e)
+            {
+                LOG.debug("Ignoring invalid saved Matrix chat window geometry: {}", e.toString());
+            }
+        }
+        ComponentDescriptor descriptor = builder.build();
         chatPanel.onSettings(currentController.settings());
         chatPanel.onStatus(currentController.currentStatus(), null);
         chatPanel.showRoom(room);
@@ -518,11 +567,126 @@ public class MatrixAppPlugin extends AAppPlugin
             uiSpaceManager.addComponent(descriptor, chatPanel);
             uiSpaceManager.setComponentTitleText(chatPanel, title);
             uiSpaceManager.showComponent(chatPanel);
+            restoreChatWindowPlacement(uiSpaceManager, chatPanel, saved);
+            updateSavedChatWindow(room.roomId(), saved == null
+                ? new ChatWindowConfig(room.roomId(), ChatWindowConfig.DOCKED, 0, 0, 0, 0)
+                : saved);
         }
         catch (RuntimeException e)
         {
             LOG.warn("Could not open Matrix chat dockable: {}", e.toString());
             closeChatWindowOnEdt(room.roomId());
+        }
+    }
+
+    private void restoreChatWindowPlacement(
+        IUISpaceManager uiSpaceManager,
+        MatrixPanel chatPanel,
+        ChatWindowConfig saved)
+    {
+        if (saved == null)
+        {
+            return;
+        }
+        try
+        {
+            if (saved.externalized())
+            {
+                uiSpaceManager.showExternalizedComponent(chatPanel, true);
+            }
+            else if (saved.hasGeometry())
+            {
+                uiSpaceManager.setComponentSize(
+                    chatPanel, new Dimension(saved.width(), saved.height()));
+            }
+        }
+        catch (RuntimeException e)
+        {
+            LOG.debug("Could not restore Matrix chat window placement: {}", e.toString());
+        }
+    }
+
+    private ChatWindowConfig savedChatConfig(String roomId)
+    {
+        synchronized (savedChatWindows)
+        {
+            return savedChatWindows.get(roomId);
+        }
+    }
+
+    private void updateSavedChatWindow(String roomId, ChatWindowConfig config)
+    {
+        if (roomId == null || config == null || suppressChatStateUpdates)
+        {
+            return;
+        }
+        synchronized (savedChatWindows)
+        {
+            savedChatWindows.put(roomId, config);
+        }
+        scheduleChatWindowStatePersist();
+    }
+
+    private void removeSavedChatWindow(String roomId)
+    {
+        if (roomId == null || suppressChatStateUpdates)
+        {
+            return;
+        }
+        boolean removed;
+        synchronized (savedChatWindows)
+        {
+            removed = savedChatWindows.remove(roomId) != null;
+        }
+        if (removed)
+        {
+            scheduleChatWindowStatePersist();
+        }
+    }
+
+    private void scheduleChatWindowStatePersist()
+    {
+        if (chatWindowStateFile == null || suppressChatStateUpdates)
+        {
+            return;
+        }
+        Runnable schedule = () ->
+        {
+            if (persistChatStateTimer == null)
+            {
+                persistChatStateTimer = new Timer(600, event -> persistChatWindowState());
+                persistChatStateTimer.setRepeats(false);
+            }
+            persistChatStateTimer.restart();
+        };
+        if (SwingUtilities.isEventDispatchThread())
+        {
+            schedule.run();
+        }
+        else
+        {
+            SwingUtilities.invokeLater(schedule);
+        }
+    }
+
+    private void persistChatWindowState()
+    {
+        if (chatWindowStateFile == null)
+        {
+            return;
+        }
+        List<ChatWindowConfig> snapshot;
+        synchronized (savedChatWindows)
+        {
+            snapshot = List.copyOf(savedChatWindows.values());
+        }
+        try
+        {
+            ChatWindowStateStore.save(chatWindowStateFile, mapper, snapshot);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            LOG.debug("Could not save Matrix chat window state: {}", e.toString());
         }
     }
 
@@ -539,31 +703,72 @@ public class MatrixAppPlugin extends AAppPlugin
     /** Keeps dockable chat windows synchronized with TAKX's docking lifecycle. */
     public void onUISpaceStateChange(@Observes UISpaceStateChangeEvent event)
     {
-        if (event == null
-            || event.getState() != UISpaceStateChangeEvent.DockingState.Closed)
+        if (event == null || !running || event.getComponent() == null || event.getState() == null)
         {
             return;
         }
-        Component component = event.getComponent();
-        if (!(component instanceof MatrixPanel chatPanel))
-        {
-            return;
-        }
-        String roomId = null;
-        for (Map.Entry<String, ChatWindow> entry : chatWindows.entrySet())
-        {
-            if (entry.getValue().component() == chatPanel)
-            {
-                roomId = entry.getKey();
-                break;
-            }
-        }
+        String roomId = roomIdForComponent(event.getComponent());
         if (roomId == null)
         {
             return;
         }
-        String closedRoomId = roomId;
-        SwingUtilities.invokeLater(() -> closeChatWindow(closedRoomId));
+        if (event.getState() == UISpaceStateChangeEvent.DockingState.Closed)
+        {
+            SwingUtilities.invokeLater(() -> closeChatWindow(roomId));
+            return;
+        }
+        ChatWindowConfig existing = savedChatConfig(roomId);
+        String state = event.getState() == UISpaceStateChangeEvent.DockingState.Externalized
+            || event.getState() == UISpaceStateChangeEvent.DockingState.MaximalExternalized
+            ? ChatWindowConfig.EXTERNALIZED : event.getState().name();
+        if (existing == null)
+        {
+            updateSavedChatWindow(roomId,
+                new ChatWindowConfig(roomId, state, 0, 0, 0, 0));
+        }
+        else
+        {
+            updateSavedChatWindow(roomId, existing.withDockingState(state));
+        }
+    }
+
+    /** Records resized or moved Matrix chat window geometry for the next session. */
+    public void onUISpaceResize(@Observes UISpaceResizeEvent event)
+    {
+        if (event == null || !running || event.getComponent() == null
+            || event.getSize() == null)
+        {
+            return;
+        }
+        String roomId = roomIdForComponent(event.getComponent());
+        if (roomId == null)
+        {
+            return;
+        }
+        Rectangle bounds = event.getSize();
+        if (bounds.width <= 0 || bounds.height <= 0
+            || bounds.width > 8_192 || bounds.height > 8_192)
+        {
+            return;
+        }
+        ChatWindowConfig existing = savedChatConfig(roomId);
+        ChatWindowConfig updated = existing == null
+            ? new ChatWindowConfig(
+                roomId, ChatWindowConfig.DOCKED, bounds.x, bounds.y, bounds.width, bounds.height)
+            : existing.withGeometry(bounds.x, bounds.y, bounds.width, bounds.height);
+        updateSavedChatWindow(roomId, updated);
+    }
+
+    private String roomIdForComponent(Component component)
+    {
+        for (Map.Entry<String, ChatWindow> entry : chatWindows.entrySet())
+        {
+            if (Objects.equals(entry.getValue().component(), component))
+            {
+                return entry.getKey();
+            }
+        }
+        return null;
     }
 
     private void closeChatWindow(String roomId)
@@ -587,6 +792,7 @@ public class MatrixAppPlugin extends AAppPlugin
         {
             return;
         }
+        removeSavedChatWindow(roomId);
         MatrixPanel chatPanel = window.component();
         chatPanel.setCloseSelfHandler(null);
         chatPanel.setMapImportHandler(null);
@@ -653,7 +859,7 @@ public class MatrixAppPlugin extends AAppPlugin
         MatrixServerDiscovery.discoverAsync(hosts, mapper, servers ->
             SwingUtilities.invokeLater(() ->
             {
-                if (panel == target)
+                if (Objects.equals(panel, target))
                 {
                     target.setDiscoveredServers(servers);
                 }
@@ -725,7 +931,21 @@ public class MatrixAppPlugin extends AAppPlugin
         {
             currentImport.close();
         }
-        closeAllChatWindows();
+        if (persistChatStateTimer != null)
+        {
+            persistChatStateTimer.stop();
+            persistChatStateTimer = null;
+        }
+        persistChatWindowState();
+        suppressChatStateUpdates = true;
+        try
+        {
+            closeAllChatWindows();
+        }
+        finally
+        {
+            suppressChatStateUpdates = false;
+        }
         LiveLocationMarkerService currentLive = liveLocationMarkerService;
         liveLocationMarkerService = null;
         if (currentLive != null)

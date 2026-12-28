@@ -7,6 +7,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
 class EmojiImagesTest
 {
     private static final List<String> MATRIX_SAS_EMOJI = List.of(

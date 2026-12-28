@@ -11,6 +11,7 @@ import java.lang.reflect.Modifier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
+@SuppressWarnings("PMD.UnitTestContainsTooManyAsserts")
 class MatrixAppPluginTest
 {
     @Test
@@ -35,6 +36,18 @@ class MatrixAppPluginTest
             .as("TAKX CDI must deliver dockable close events to the plugin")
             .isTrue();
         assertThatCode(() -> new MatrixAppPlugin().onUISpaceStateChange(null))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void observesTakxDockableResizeEvents() throws Exception
+    {
+        Method method = MatrixAppPlugin.class.getMethod(
+            "onUISpaceResize", gov.takx.api.ui.UISpaceResizeEvent.class);
+        assertThat(method.getParameters()[0].isAnnotationPresent(Observes.class))
+            .as("TAKX CDI must deliver dockable resize events to the plugin")
+            .isTrue();
+        assertThatCode(() -> new MatrixAppPlugin().onUISpaceResize(null))
             .doesNotThrowAnyException();
     }
 }

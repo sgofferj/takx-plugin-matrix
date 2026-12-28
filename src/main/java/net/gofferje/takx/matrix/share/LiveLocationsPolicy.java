@@ -16,6 +16,11 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Mirror of ODMatrix's LiveLocations marker policy. */
+@SuppressWarnings({
+    "PMD.AvoidInstantiatingObjectsInLoops",
+    "PMD.CognitiveComplexity",
+    "PMD.GodClass"
+})
 public final class LiveLocationsPolicy
 {
     public static final long FRESH_MS = 10 * 60_000L;
@@ -23,6 +28,9 @@ public final class LiveLocationsPolicy
     public static final int MAX_MARKERS = 100;
     public static final String UID_PREFIX = "odmatrix-live.";
     private static final Pattern LOCALPART = Pattern.compile("[a-z0-9._=/+-]{1,64}");
+    private static final int GEO_URI_PREFIX_LENGTH = 4;
+    private static final int PARTS_WITHOUT_ACCURACY = 1;
+    private static final int PARTS_WITH_ACCURACY = 2;
 
     public record LiveMarker(
         String userId,
@@ -48,7 +56,20 @@ public final class LiveLocationsPolicy
         Set<String> takNamesLower,
         long nowMs)
     {
-        if (shares == null || shares.isEmpty() || server == null || server.isEmpty())
+        return markers(shares, me, server, takUserIds, takNamesLower, nowMs, false);
+    }
+
+    public static List<LiveMarker> markers(
+        List<LiveLocationShare> shares,
+        String me,
+        String server,
+        Set<String> takUserIds,
+        Set<String> takNamesLower,
+        long nowMs,
+        boolean allowOtherServers)
+    {
+        if (shares == null || shares.isEmpty()
+            || (!allowOtherServers && (server == null || server.isEmpty())))
         {
             return List.of();
         }
@@ -59,7 +80,7 @@ public final class LiveLocationsPolicy
             {
                 continue;
             }
-            if (!server.equals(serverPart(share.userId())))
+            if (!allowOtherServers && !server.equals(serverPart(share.userId())))
             {
                 continue;
             }
@@ -151,6 +172,7 @@ public final class LiveLocationsPolicy
     }
 
     /** Strict ODMatrix-compatible geo URI parser: returns lat, lon, accuracy or null. */
+    @SuppressWarnings("PMD.ReturnEmptyCollectionRatherThanNull")
     public static double[] parseGeoUri(String uri)
     {
         if (uri == null || uri.length() > 100)
@@ -162,7 +184,7 @@ public final class LiveLocationsPolicy
         {
             return null;
         }
-        String[] parts = trimmed.substring(4).split(";", -1);
+        String[] parts = trimmed.substring(GEO_URI_PREFIX_LENGTH).split(";", -1);
         String[] coords = parts[0].split(",", -1);
         if (coords.length != 2
             || !validCoord(coords[0])
@@ -171,9 +193,9 @@ public final class LiveLocationsPolicy
             return null;
         }
         double accuracy = 0.0;
-        if (parts.length > 1)
+        if (parts.length > PARTS_WITHOUT_ACCURACY)
         {
-            if (parts.length != 2 || !parts[1].startsWith("u="))
+            if (parts.length != PARTS_WITH_ACCURACY || !parts[1].startsWith("u="))
             {
                 return null;
             }

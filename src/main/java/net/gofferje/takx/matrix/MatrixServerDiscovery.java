@@ -28,8 +28,16 @@ import java.util.function.Consumer;
  * {@code matrix....} and {@code mas....}; discovery strips service labels, walks parent deployment
  * domains, and checks well-known, direct homeserver and OIDC endpoints in parallel.
  */
+@SuppressWarnings({
+    "PMD.AvoidCatchingGenericException",
+    "PMD.AvoidDeeplyNestedIfStmts",
+    "PMD.AvoidInstantiatingObjectsInLoops",
+    "PMD.CognitiveComplexity",
+    "PMD.GodClass"
+})
 public final class MatrixServerDiscovery
 {
+    @FunctionalInterface
     interface Fetcher
     {
         String fetch(String url);
@@ -52,6 +60,10 @@ public final class MatrixServerDiscovery
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(3);
     private static final int MAX_RESPONSE_CHARS = 128 * 1024;
+    private static final int MIN_PARENT_LABELS = 3;
+    private static final int HTTP_OK = 200;
+    private static final String HTTPS_PREFIX = "https://";
+    private static final String ISSUER_KEY = "issuer";
     private static final List<String> HOMESERVER_PREFIXES = List.of(
         "", "matrix.", "synapse.", "chat.", "homeserver.", "im.", "element.");
     private static final List<String> ISSUER_PREFIXES = List.of(
@@ -128,7 +140,7 @@ public final class MatrixServerDiscovery
         {
             for (String prefix : HOMESERVER_PREFIXES)
             {
-                String candidate = "https://" + prefix + base;
+                String candidate = HTTPS_PREFIX + prefix + base;
                 if (!candidates.contains(candidate))
                 {
                     candidates.add(candidate);
@@ -157,7 +169,7 @@ public final class MatrixServerDiscovery
             String[] labels = stripped.split("\\.");
             for (int index = 1; index < labels.length; index++)
             {
-                if (labels.length - index < 3)
+                if (labels.length - index < MIN_PARENT_LABELS)
                 {
                     break;
                 }
@@ -188,7 +200,7 @@ public final class MatrixServerDiscovery
         ProbeResult probe = findHomeserver(baseUrls, responses, mapper);
         if (probe == null)
         {
-            return new DiscoveredServer(host, domain, "https://" + domain + "/", null);
+            return new DiscoveredServer(host, domain, HTTPS_PREFIX + domain + "/", null);
         }
         String issuer = probe.issuer;
         if (issuer == null)
@@ -295,7 +307,7 @@ public final class MatrixServerDiscovery
                 }
                 else if (url.endsWith("/auth_issuer"))
                 {
-                    String issuer = validateHttpsUrl(root.path("issuer").asText(""));
+                    String issuer = validateHttpsUrl(root.path(ISSUER_KEY).asText(""));
                     if (issuer != null)
                     {
                         return issuer;
@@ -351,11 +363,11 @@ public final class MatrixServerDiscovery
             }
             for (String prefix : ISSUER_PREFIXES)
             {
-                String base = "https://" + prefix + candidateDomain;
+                String base = HTTPS_PREFIX + prefix + candidateDomain;
                 urls.add(base + "/.well-known/openid-configuration");
                 urls.add(base + "/.well-known/oauth-authorization-server");
             }
-            String direct = "https://" + candidateDomain;
+            String direct = HTTPS_PREFIX + candidateDomain;
             urls.add(direct + "/.well-known/openid-configuration");
             urls.add(direct + "/.well-known/oauth-authorization-server");
         }
@@ -391,15 +403,15 @@ public final class MatrixServerDiscovery
     private static String extractIssuer(JsonNode root)
     {
         String issuer = validateHttpsUrl(
-            root.path("m.authentication").path("issuer").asText(""));
+            root.path("m.authentication").path(ISSUER_KEY).asText(""));
         if (issuer == null)
         {
             issuer = validateHttpsUrl(
-                root.path("org.matrix.msc2965.authentication").path("issuer").asText(""));
+                root.path("org.matrix.msc2965.authentication").path(ISSUER_KEY).asText(""));
         }
         if (issuer == null)
         {
-            issuer = validateHttpsUrl(root.path("issuer").asText(""));
+            issuer = validateHttpsUrl(root.path(ISSUER_KEY).asText(""));
         }
         return issuer;
     }
@@ -497,7 +509,7 @@ public final class MatrixServerDiscovery
                 try
                 {
                     HttpResponse<byte[]> response = entry.getValue().join();
-                    if (response.statusCode() != 200)
+                    if (response.statusCode() != HTTP_OK)
                     {
                         continue;
                     }

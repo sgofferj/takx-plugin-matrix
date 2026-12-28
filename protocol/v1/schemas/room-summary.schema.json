@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sgofferj/takx-plugin-matrix/protocol/v1/schemas/room-summary.schema.json",
+  "title": "RoomSummary",
+  "type": "object",
+  "required": [
+    "roomId", "name", "isDirect", "isEncrypted", "membership",
+    "unreadMessages", "unreadNotifications"
+  ],
+  "properties": {
+    "roomId": { "type": "string" },
+    "name": { "type": "string" },
+    "avatarUrl": { "type": ["string", "null"] },
+    "isDirect": { "type": "boolean" },
+    "isEncrypted": { "type": "boolean" },
+    "membership": { "enum": ["joined", "invited"] },
+    "unreadMessages": { "type": "integer", "minimum": 0 },
+    "unreadNotifications": { "type": "integer", "minimum": 0 },
+    "latestTimestampMs": { "type": ["integer", "null"], "minimum": 0 }
+  }
+}

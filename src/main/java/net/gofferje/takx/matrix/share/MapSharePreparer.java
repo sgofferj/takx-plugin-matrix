@@ -10,6 +10,7 @@ import gov.takx.api.mapobject.IMapObject;
 import net.gofferje.takx.matrix.model.MapSharePayload;
 
 /** Extracts and validates a user-selected TAKX map item for outbound Matrix sharing. */
+@SuppressWarnings("PMD.CognitiveComplexity")
 public final class MapSharePreparer
 {
     private final ICotExporterManager exporterManager;
