@@ -1,0 +1,47 @@
+name: Rust sidecar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            executable: takx-matrixd
+          - name: windows-x86_64
+            os: windows-latest
+            executable: takx-matrixd.exe
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.101.0
+        shell: bash
+      - name: Check formatting
+        run: cargo fmt --check
+        working-directory: sidecar
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: sidecar
+      - name: Test
+        run: cargo test --locked
+        working-directory: sidecar
+      - name: Build release
+        run: cargo build --locked --release
+        working-directory: sidecar
+      - name: Upload native executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: takx-matrixd-${{ matrix.name }}
+          path: sidecar/target/release/${{ matrix.executable }}
+          if-no-files-found: error

@@ -1,0 +1,52 @@
+# Local planning and assistant notes (never commit)
+/planning/
+/AGENTS.md
+/GEMINI.md
+/CLAUDE.md
+/.claude/
+/.codex/
+/.opencode/
+/.agents/
+
+# Gradle / Java build output
+/.gradle/
+/build/
+*.log
+/local.properties
+
+# Rust / Cargo build output
+/sidecar/target/
+/target/
+**/*.rs.bk
+
+# Release assembly output
+/dist/
+
+# Certificates, credentials, and local Matrix state
+certs/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+.env
+.env.*
+!.env.example
+matrix-data/
+
+# IDE / OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Crash dumps
+core
+core.*
+hs_err_pid*.log
+
+local.properties
+.quality/config
+.licenses/config

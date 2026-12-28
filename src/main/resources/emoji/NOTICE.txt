@@ -1,0 +1,11 @@
+Twemoji graphics
+================
+The PNG images in this directory are from Twemoji
+(https://github.com/jdecked/twemoji, formerly https://github.com/twitter/twemoji).
+
+Copyright 2020 Twitter, Inc and other contributors
+Graphics licensed under CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/
+Code licensed under the MIT License: https://opensource.org/licenses/MIT
+
+Only the 64 Matrix SAS verification emoji graphics are included, at 72x72 pixels,
+to render verification codes reliably when system fonts lack color emoji support.

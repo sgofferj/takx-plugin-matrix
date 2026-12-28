@@ -1,0 +1,192 @@
+import org.codehaus.groovy.runtime.GStringImpl
+
+import java.util.Locale
+
+plugins {
+    id 'gov.raptor.gradle.plugins.build-support' version '10.3.1'
+}
+
+group = "net.gofferje.takx.matrix"
+description = "TAKX Matrix — dedicated Matrix workspace backed by the Matrix Rust SDK"
+
+ext {
+    takxInstallDir = "/opt/TAKX"
+    pluginInstallDir = "${takxInstallDir}/plugins" as GStringImpl
+    platform = 'linux'
+    takKernelVersion = '9.29.0'
+    worldwindVersion = '2.2.1-TAKX-4'
+}
+
+repositories {
+    flatDir {
+        def modules = []
+        file("$takxInstallDir/modules").eachDirRecurse { dir ->
+            if (dir.isDirectory()) modules << dir.toPath().resolve("main").toFile()
+        }
+        modules << file("$takxInstallDir/modules")
+        dirs "$takxInstallDir/boot", "$takxInstallDir/load", "$takxInstallDir/lib", "$takxInstallDir/plugins", modules
+    }
+    mavenCentral()
+}
+
+Properties localProps = new Properties()
+localProps.setProperty("pluginInstallDir", pluginInstallDir.toString())
+buildSupport.configureLocalProperties(project, localProps)
+buildSupport.configureStandardPlugin(project, false, true, group)
+
+dependencies {
+    implementation "gov.takx:platform:$platformVersion"
+    // TAKX-provided commoncommo types (Contact is referenced by IContactManager); never bundled.
+    compileOnly fileTree(dir: "$takxInstallDir/modules", include: '**/jcommoncommo*.jar')
+
+    implementation group: 'org.slf4j', name: 'slf4j-api', version: '2.0.17'
+    implementation group: 'jakarta.annotation', name: 'jakarta.annotation-api', version: '2.1.1'
+    implementation group: 'jakarta.enterprise', name: 'jakarta.enterprise.cdi-api', version: '4.0.1'
+    implementation "gov.tak.kernel:takkernel-shared:$takKernelVersion"
+    implementation group: 'gov.tak.kernel', name: "takkernel-engine", version: takKernelVersion
+    implementation group: 'gov.tak.kernel', name: "takkernel-engine-rt-${platform}64", version: takKernelVersion
+    implementation "gov.nasa:worldwind:$worldwindVersion"
+
+    // TAKX-provided libraries: compile against them, do not bundle them into the jar.
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-core', version: '2.22.4'
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-annotations', version: '2.22'
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-databind', version: '2.22.4'
+
+    testImplementation "org.assertj:assertj-core:3.27.7"
+    testImplementation "org.mockito:mockito-core:5.7.0"
+    testImplementation platform('org.junit:junit-bom:5.14.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation "org.junit.platform:junit-platform-launcher:1.9.1"
+
+    testImplementation fileTree(dir: "$takxInstallDir/boot", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/load", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/lib", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/plugins", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/modules", include: ['**/main/*.jar', '**/*.jar'])
+}
+
+wrapper {
+    gradleVersion = '9.2.0'
+    distributionType = Wrapper.DistributionType.ALL
+}
+
+def hostOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+def hostArch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
+def x86_64 = hostArch in ['amd64', 'x86_64']
+def nativeTarget
+def executableSuffix
+if (hostOs.contains('linux') && x86_64) {
+    nativeTarget = 'linux-x86_64'
+    executableSuffix = ''
+} else if (hostOs.contains('windows') && x86_64) {
+    nativeTarget = 'windows-x86_64'
+    executableSuffix = '.exe'
+} else {
+    throw new GradleException("Unsupported sidecar host: ${hostOs}/${hostArch}; expected Linux or Windows x86_64")
+}
+
+def executableName = "takx-matrixd${executableSuffix}"
+def releaseBuild = gradle.startParameter.projectProperties.containsKey('release')
+def cargoProfile = releaseBuild ? 'release' : 'debug'
+def sidecarBinary = file("sidecar/target/${cargoProfile}/${executableName}")
+def cargoOnPath = "cargo${executableSuffix}"
+def cargoInRustup = file("${System.getProperty('user.home')}/.cargo/bin/${cargoOnPath}")
+def cargoExecutable = System.getenv('CARGO') ?: (cargoInRustup.isFile() ? cargoInRustup.absolutePath : cargoOnPath)
+
+def rustInputs = files(
+    'rust-toolchain.toml',
+    fileTree('sidecar') {
+        include 'Cargo.toml'
+        include 'Cargo.lock'
+        include 'build.rs'
+        include 'src/**/*.rs'
+        include 'tests/**/*.rs'
+    }
+)
+
+tasks.register('sidecarDebug', Exec) {
+    group = 'Rust'
+    description = 'Build the host sidecar in debug mode'
+    workingDir = 'sidecar'
+    inputs.files(rustInputs)
+    outputs.file(file("sidecar/target/debug/${executableName}"))
+    commandLine cargoExecutable, 'build', '--locked'
+}
+
+tasks.register('sidecarRelease', Exec) {
+    group = 'Rust'
+    description = 'Build the host sidecar in release mode'
+    workingDir = 'sidecar'
+    inputs.files(rustInputs)
+    outputs.file(file("sidecar/target/release/${executableName}"))
+    commandLine cargoExecutable, 'build', '--locked', '--release'
+}
+
+tasks.register('cargoFmt', Exec) {
+    group = 'Rust'
+    description = 'Check Rust formatting'
+    workingDir = 'sidecar'
+    commandLine cargoExecutable, 'fmt', '--check'
+}
+
+tasks.register('cargoClippy', Exec) {
+    group = 'Rust'
+    description = 'Run Clippy with warnings denied'
+    workingDir = 'sidecar'
+    commandLine cargoExecutable, 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings'
+}
+
+tasks.register('cargoTest', Exec) {
+    group = 'Rust'
+    description = 'Run Rust tests'
+    workingDir = 'sidecar'
+    commandLine cargoExecutable, 'test', '--locked'
+}
+
+tasks.register('rustCheck') {
+    group = 'Rust'
+    description = 'Run all Rust checks'
+    dependsOn 'cargoFmt', 'cargoClippy', 'cargoTest'
+}
+
+def sidecarPackageTask = releaseBuild ? tasks.named('sidecarRelease') : tasks.named('sidecarDebug')
+
+processResources {
+    dependsOn sidecarPackageTask
+    from(sidecarBinary.parentFile) {
+        include executableName
+        into "native/${nativeTarget}"
+    }
+}
+
+jar {
+    manifest.attributes('TAKX-Flavor': 'CIV')
+}
+
+tasks.register('releaseArchive', Zip) {
+    group = 'Build'
+    description = 'Assemble a platform-specific release archive with the stable plugin jar name'
+    dependsOn tasks.named('jar')
+    archiveFileName = "plugin.matrix-${project.version}-${nativeTarget}.zip"
+    destinationDirectory = layout.buildDirectory.dir('dist')
+    from(tasks.named('jar').flatMap { it.archiveFile }) {
+        rename { "plugin.matrix-${project.version}.jar" }
+    }
+}
+
+test {
+    useJUnitPlatform()
+    systemProperty 'takx.matrix.sidecar', sidecarBinary.absolutePath
+    systemProperty 'takx.matrix.nativeTarget', nativeTarget
+}
+
+tasks.register('uninstall') {
+    group = 'Build'
+    description = 'Delete the current plugin jar from <takxInstallDir>/plugins'
+    dependsOn(clean)
+    doLast {
+        delete fileTree(dir: "${takxInstallDir}/plugins") {
+            include "${project.name}-${project.version}.jar"
+        }
+    }
+}

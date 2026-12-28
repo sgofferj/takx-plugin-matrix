@@ -1,0 +1,156 @@
+package net.gofferje.takx.matrix.ui;
+
+import net.gofferje.takx.matrix.MatrixWorkspaceController;
+import net.gofferje.takx.matrix.model.RoomSummary;
+import net.gofferje.takx.matrix.model.SecurityStatus;
+import net.gofferje.takx.matrix.model.SessionStatus;
+import net.gofferje.takx.matrix.settings.MatrixSettings;
+import net.gofferje.takx.matrix.settings.OpenDefenceMode;
+import org.junit.jupiter.api.Test;
+
+import javax.imageio.ImageIO;
+import javax.swing.SwingUtilities;
+import java.awt.CardLayout;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MatrixPanelTest
+{
+    @Test
+    void constructorAndAllCardLayoutsAreValid() throws Exception
+    {
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicReference<MatrixPanel> panelRef = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() ->
+        {
+            try
+            {
+                MatrixPanel panel = new MatrixPanel();
+                assertThat(panel.currentCardName()).isEqualTo("startup");
+                panel.setSize(800, 600);
+                CardLayout cards = (CardLayout) panel.getLayout();
+                for (String card : new String[] {"startup", "login", "locked", "workspace"})
+                {
+                    cards.show(panel, card);
+                    layoutRecursively(panel);
+                }
+                panelRef.set(panel);
+            }
+            catch (Throwable error)
+            {
+                failure.set(error);
+            }
+        });
+
+        assertThat(failure.get()).isNull();
+        assertThat(panelRef.get().getLayout()).isInstanceOf(CardLayout.class);
+        assertThat(panelRef.get().getComponentCount()).isEqualTo(4);
+    }
+
+    @Test
+    void loginDefaultsAreNotHardcodedAndSettingsControlOpenDefenceVisibility() throws Exception
+    {
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicReference<String> connect = new AtomicReference<>();
+        AtomicReference<String> oauth = new AtomicReference<>();
+        AtomicReference<Boolean> hiddenOff = new AtomicReference<>();
+        AtomicReference<Boolean> shownOn = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() ->
+        {
+            try
+            {
+                MatrixPanel panel = new MatrixPanel();
+                connect.set(panel.connectServerText());
+                oauth.set(panel.oauthServerText());
+                panel.setServerDefaults("example.org", "mas.example.org");
+                assertThat(panel.connectServerText()).isEqualTo("example.org");
+                assertThat(panel.oauthServerText()).isEqualTo("mas.example.org");
+                panel.onSettings(new MatrixSettings(OpenDefenceMode.OFF, true));
+                hiddenOff.set(!panel.locationToggleVisible());
+                panel.onSettings(new MatrixSettings(OpenDefenceMode.SEND_ONLY, true));
+                shownOn.set(panel.locationToggleVisible());
+            }
+            catch (Throwable error)
+            {
+                failure.set(error);
+            }
+        });
+        assertThat(failure.get()).isNull();
+        assertThat(connect.get()).isEmpty();
+        assertThat(oauth.get()).isEmpty();
+        assertThat(hiddenOff.get()).isTrue();
+        assertThat(shownOn.get()).isTrue();
+    }
+
+    @Test
+    void workspaceRendersRoomsAndAvatarsWithoutController() throws Exception
+    {
+        Path avatarFile = Files.createTempFile("matrix-avatar-", ".png");
+        BufferedImage avatar = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = avatar.createGraphics();
+        graphics.setColor(java.awt.Color.ORANGE);
+        graphics.fillRect(0, 0, 16, 16);
+        graphics.dispose();
+        ImageIO.write(avatar, "png", avatarFile.toFile());
+        try
+        {
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            SwingUtilities.invokeAndWait(() ->
+            {
+                try
+                {
+                    MatrixPanel panel = new MatrixPanel();
+                    panel.onStatus(new SessionStatus(
+                        true, false, true, "@alice:gofferje.net", "DEVICE",
+                        "https://matrix.gofferje.net/", "online"), null);
+                    panel.onSecurity(new SecurityStatus(
+                        "verified", "enabled", true, true, true, true,
+                        "@alice:gofferje.net", "DEVICE", "mxc://gofferje.net/own", null));
+                    panel.onRooms(new MatrixWorkspaceController.RoomList(List.of(
+                        new RoomSummary(
+                            "!room:gofferje.net", "Ops", "mxc://gofferje.net/room",
+                            false, true, "joined", 1, 2, 1234L)), "online"), null);
+                    panel.onAvatar("mxc://gofferje.net/room", avatarFile);
+                    panel.onAvatar("mxc://gofferje.net/own", avatarFile);
+                    panel.onLocationRule("!room:gofferje.net", true);
+                    panel.onLiveLocations(List.of());
+                    panel.setSize(900, 620);
+                    layoutRecursively(panel);
+                    BufferedImage rendered = new BufferedImage(900, 620, BufferedImage.TYPE_INT_ARGB);
+                    Graphics2D panelGraphics = rendered.createGraphics();
+                    panel.paint(panelGraphics);
+                    panelGraphics.dispose();
+                }
+                catch (Throwable error)
+                {
+                    failure.set(error);
+                }
+            });
+            assertThat(failure.get()).isNull();
+        }
+        finally
+        {
+            Files.deleteIfExists(avatarFile);
+        }
+    }
+
+    private static void layoutRecursively(Component component)
+    {
+        if (component instanceof Container container)
+        {
+            container.doLayout();
+            for (Component child : container.getComponents())
+            {
+                layoutRecursively(child);
+            }
+        }
+    }
+}

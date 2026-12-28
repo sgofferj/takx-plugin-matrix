@@ -1,0 +1,128 @@
+package net.gofferje.takx.matrix;
+
+import gov.tak.api.comms.takserver.ITakServerConnection;
+import gov.tak.api.comms.takserver.ITakServerConnectionManager;
+
+import java.net.URI;
+import java.util.Collection;
+import java.util.Locale;
+
+/** Derives login defaults from configured TAK servers, with no hard-coded deployment. */
+public final class TakServerDefaults
+{
+    private TakServerDefaults()
+    {
+    }
+
+    /**
+     * Domain derived from the first configured TAK server. A leading {@code tak.} label is
+     * stripped so {@code tak.example.org} yields {@code example.org}, as ODMatrix does. A host
+     * without that prefix is used as-is when it is already a valid DNS domain.
+     */
+    public static String domainFromConnections(ITakServerConnectionManager manager)
+    {
+        if (manager == null)
+        {
+            return null;
+        }
+        try
+        {
+            return firstDomain(manager.getTakServerConnections());
+        }
+        catch (RuntimeException e)
+        {
+            return null;
+        }
+    }
+
+    public static String firstDomain(Collection<? extends ITakServerConnection> connections)
+    {
+        if (connections == null)
+        {
+            return null;
+        }
+        for (ITakServerConnection connection : connections)
+        {
+            if (connection == null)
+            {
+                continue;
+            }
+            URI uri = connection.getUri();
+            if (uri == null && connection.getConnectionConfig() != null)
+            {
+                uri = connection.getConnectionConfig().getUri();
+            }
+            if (uri == null)
+            {
+                continue;
+            }
+            String domain = domainFromHost(uri.getHost());
+            if (domain != null)
+            {
+                return domain;
+            }
+        }
+        return null;
+    }
+
+    public static String domainFromHost(String host)
+    {
+        if (host == null)
+        {
+            return null;
+        }
+        String value = host.trim().toLowerCase(Locale.ROOT);
+        if (value.endsWith("."))
+        {
+            value = value.substring(0, value.length() - 1);
+        }
+        if (value.isEmpty() || value.length() > 253
+            || value.indexOf(':') >= 0 || value.indexOf('[') >= 0
+            || value.chars().anyMatch(Character::isISOControl))
+        {
+            return null;
+        }
+        String[] labels = value.split("\\.", -1);
+        if (labels.length < 2)
+        {
+            return null;
+        }
+        for (String label : labels)
+        {
+            if (label.isEmpty() || label.length() > 63
+                || label.startsWith("-") || label.endsWith("-")
+                || !label.chars().allMatch(c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            {
+                return null;
+            }
+        }
+        if (labels[labels.length - 1].chars().allMatch(c -> c >= '0' && c <= '9'))
+        {
+            return null;
+        }
+        if (labels.length >= 3 && "tak".equals(labels[0]))
+        {
+            StringBuilder stripped = new StringBuilder();
+            for (int index = 1; index < labels.length; index++)
+            {
+                if (stripped.length() > 0)
+                {
+                    stripped.append('.');
+                }
+                stripped.append(labels[index]);
+            }
+            return stripped.toString();
+        }
+        return value;
+    }
+
+    public static String connectDefault(String domain)
+    {
+        return domain == null || domain.isBlank() ? null : domain;
+    }
+
+    public static String oauthDefault(String domain)
+    {
+        return domain == null || domain.isBlank() ? null : "mas." + domain;
+    }
+}
