@@ -72,6 +72,8 @@ data directory and refuses to start a second writer for the same account.
   The sidecar validates position (finite, in range, not `0,0`), title (1–512 printable characters),
   and CoT XML (1–16384 UTF-8 bytes, no `<!DOCTYPE`/`<!ENTITY`), and formats `geo:lat,lon` with six
   decimal places. E2EE rooms encrypt the whole event including the extension.
+- `room.toggleReaction` `{roomId, itemId, key}` → add or remove the current user's reaction on an
+  item in the open room timeline (key 1–64 printable characters).
 - `room.sendAttachment` `{roomId, path, caption?, location?}` → queue an image or file attachment
   from a local regular file path (max 50 MiB; caption max 16,000 characters; optional `location`
   uses the same room rule and `fi.opendefence.location` extra content as `room.sendText`). Images

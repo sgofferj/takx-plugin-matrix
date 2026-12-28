@@ -89,6 +89,15 @@ pub struct TimelineEntry {
     pub location_lon: Option<f64>,
     pub location_accuracy: Option<f64>,
     pub location_ts: Option<u64>,
+    pub reactions: Vec<ReactionSummary>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionSummary {
+    pub key: String,
+    pub count: u32,
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

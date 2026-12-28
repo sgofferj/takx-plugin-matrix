@@ -1037,6 +1037,32 @@ public final class MatrixWorkspaceController implements AutoCloseable
         });
     }
 
+    public void toggleReaction(String roomId, String itemId, String key)
+    {
+        if (roomId == null || itemId == null || key == null || key.isEmpty())
+        {
+            return;
+        }
+        if (key.codePointCount(0, key.length()) > 64 || key.chars().anyMatch(Character::isISOControl))
+        {
+            publishNotice("Reaction is too long or invalid");
+            return;
+        }
+        submitUi("Updating reaction…", () ->
+        {
+            ObjectNode params = mapper.createObjectNode();
+            params.put("roomId", roomId);
+            params.put("itemId", itemId);
+            params.put("key", key);
+            request("room.toggleReaction", params, NORMAL_TIMEOUT);
+            if (roomId.equals(selectedRoomId))
+            {
+                reloadSelectedRoom();
+            }
+            return null;
+        });
+    }
+
     public void loadMediaThumbnail(String roomId, String itemId)
     {
         if (closed.get() || roomId == null || itemId == null)

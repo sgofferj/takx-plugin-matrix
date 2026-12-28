@@ -33,7 +33,9 @@ basics are implemented; this is not yet a complete Matrix client.
 - Matrix room and account avatars fetched through the sidecar as bounded, safely re-encoded 96×96
   PNG thumbnails and cached locally; initials avatars are the fallback
 - Cached/live room timelines rendered as message bubbles with day separators, sender grouping and
-  plain text (Matrix HTML is never rendered); older-message pagination
+  plain text (Matrix HTML is never rendered); older-message pagination; message reactions shown as
+  clickable chips with a React picker/custom entry; membership/profile changes show the exact
+  change text
 - Text sending through the Matrix SDK send queue; sending/sent/failed states in the timeline
 - Attachment handling: send images and arbitrary files (up to 50 MiB) from the composer with an
   optional caption; images are sent as `m.image` with safely generated 320 px thumbnails, other

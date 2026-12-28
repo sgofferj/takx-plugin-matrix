@@ -61,7 +61,11 @@ class MatrixModelsTest
               "locationLat": 60.169857,
               "locationLon": 24.938379,
               "locationAccuracy": 5.0,
-              "locationTs": 123456
+              "locationTs": 123456,
+              "reactions": [
+                {"key": "👍", "count": 2, "own": true},
+                {"key": "❤️", "count": 1, "own": false}
+              ]
             }
             """, TimelineEntry.class);
         assertThat(entry.fileName()).isEqualTo("photo.png");
@@ -73,6 +77,30 @@ class MatrixModelsTest
         assertThat(entry.locationLon()).isEqualTo(24.938379);
         assertThat(entry.locationAccuracy()).isEqualTo(5.0);
         assertThat(entry.locationTs()).isEqualTo(123456L);
+        assertThat(entry.reactions()).hasSize(2);
+        assertThat(entry.reactions().get(0).key()).isEqualTo("👍");
+        assertThat(entry.reactions().get(0).count()).isEqualTo(2);
+        assertThat(entry.reactions().get(0).own()).isTrue();
+        assertThat(entry.reactions().get(1).own()).isFalse();
+    }
+
+    @Test
+    void timelineEntryDefaultsReactionsWhenMissing() throws Exception
+    {
+        TimelineEntry entry = mapper.readValue("""
+            {
+              "itemId": "item-2",
+              "eventId": "$event",
+              "senderId": "@alice:example.org",
+              "senderName": "Alice",
+              "timestampMs": 1234,
+              "kind": "text",
+              "body": "hello",
+              "own": true,
+              "sendState": "sent"
+            }
+            """, TimelineEntry.class);
+        assertThat(entry.reactions()).isEmpty();
     }
 
     @Test

@@ -55,8 +55,8 @@ use tokio::task::JoinHandle;
 use url::Url;
 
 use crate::models::{
-    AccountMetadata, EmojiItem, LiveLocationShare, RoomSummary, SecurityStatus, SessionStatus,
-    TimelineEntry, TimelineSnapshot, VerificationFlow,
+    AccountMetadata, EmojiItem, LiveLocationShare, ReactionSummary, RoomSummary, SecurityStatus,
+    SessionStatus, TimelineEntry, TimelineSnapshot, VerificationFlow,
 };
 use crate::protocol::{
     INVALID_REQUEST, METHOD_NOT_FOUND, ProtocolError, error_response, result_response,
@@ -227,6 +227,14 @@ struct CreateDmParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ToggleReactionParams {
+    room_id: String,
+    item_id: String,
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RoomParams {
     room_id: String,
 }
@@ -372,6 +380,7 @@ impl AppState {
                     "room.sendText",
                     "room.sendMapItem",
                     "room.sendAttachment",
+                    "room.toggleReaction",
                     "room.mapItemCot",
                     "room.locationRule",
                     "room.markRead",
@@ -436,6 +445,10 @@ impl AppState {
             "room.sendAttachment" => {
                 let params: SendAttachmentParams = parse_params(request.params.clone())?;
                 self.send_attachment(params).await
+            }
+            "room.toggleReaction" => {
+                let params: ToggleReactionParams = parse_params(request.params.clone())?;
+                self.toggle_reaction(params).await
             }
             "media.thumbnail" => {
                 let params: MediaItemParams = parse_params(request.params.clone())?;
@@ -755,7 +768,7 @@ impl AppState {
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
         let opened = build_timeline(&active.client, &params.room_id).await?;
-        let snapshot = snapshot_from_timeline(&opened).await?;
+        let snapshot = snapshot_from_timeline(&opened, active.client.user_id()).await?;
         active.open_timeline = Some(opened);
         serde_json::to_value(snapshot).map_err(json_error)
     }
@@ -771,7 +784,7 @@ impl AppState {
             .ok_or_else(|| {
                 AppError::Room("Open the room before reading its timeline".to_owned())
             })?;
-        let snapshot = snapshot_from_timeline(open).await?;
+        let snapshot = snapshot_from_timeline(open, active.client.user_id()).await?;
         serde_json::to_value(snapshot).map_err(json_error)
     }
 
@@ -779,6 +792,7 @@ impl AppState {
         validate_room_id(&params.room_id)?;
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
+        let own_user_id = active.client.user_id().map(ToOwned::to_owned);
         if active
             .open_timeline
             .as_ref()
@@ -796,7 +810,7 @@ impl AppState {
             .await
             .map_err(matrix_error("Could not load older messages"))?;
         open.reached_start = reached_start;
-        let snapshot = snapshot_from_timeline(open).await?;
+        let snapshot = snapshot_from_timeline(open, own_user_id.as_deref()).await?;
         serde_json::to_value(snapshot).map_err(json_error)
     }
 
@@ -1002,6 +1016,48 @@ impl AppState {
             .await
             .map_err(matrix_error("Could not queue the attachment"))?;
         Ok(json!({ "queued": true }))
+    }
+
+    async fn toggle_reaction(&self, params: ToggleReactionParams) -> Result<Value, AppError> {
+        validate_room_id(&params.room_id)?;
+        if params.item_id.is_empty()
+            || params.item_id.len() > 256
+            || params.item_id.chars().any(char::is_control)
+        {
+            return Err(AppError::InvalidParams(
+                "Invalid reaction target".to_owned(),
+            ));
+        }
+        if params.key.is_empty()
+            || params.key.chars().count() > 64
+            || params.key.chars().any(char::is_control)
+        {
+            return Err(AppError::InvalidParams(
+                "Reaction must contain 1-64 printable characters".to_owned(),
+            ));
+        }
+        let mut inner = self.inner.lock().await;
+        let active = inner.active_mut()?;
+        let open = active
+            .open_timeline
+            .as_mut()
+            .filter(|timeline| timeline.room_id == params.room_id)
+            .ok_or_else(|| AppError::Room("Open the room before reacting".to_owned()))?;
+        let target = {
+            let items = open.timeline.items().await;
+            items
+                .iter()
+                .find(|item| item.unique_id().0 == params.item_id)
+                .and_then(|item| item.as_event())
+                .map(|event| event.identifier())
+        }
+        .ok_or_else(|| AppError::Room("The message is no longer in the timeline".to_owned()))?;
+        let added = open
+            .timeline
+            .toggle_reaction(&target, &params.key)
+            .await
+            .map_err(matrix_error("Could not update reaction"))?;
+        Ok(json!({ "added": added }))
     }
 
     async fn media_thumbnail(&self, params: MediaItemParams) -> Result<Value, AppError> {
@@ -2381,13 +2437,20 @@ async fn build_timeline(client: &Client, room_id: &str) -> Result<OpenTimeline, 
     })
 }
 
-async fn snapshot_from_timeline(open: &OpenTimeline) -> Result<TimelineSnapshot, AppError> {
+async fn snapshot_from_timeline(
+    open: &OpenTimeline,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+) -> Result<TimelineSnapshot, AppError> {
     let items = open.timeline.items().await;
     let mut entries = Vec::new();
     for item in items.iter().rev() {
         let Some(event) = item.as_event() else {
             continue;
         };
+        let (kind, body) = describe_content(event.content());
+        if kind == "reaction" {
+            continue;
+        }
         let sender = event.sender().to_string();
         let sender_name = match event.sender_profile() {
             TimelineDetails::Ready(profile) => profile
@@ -2397,7 +2460,6 @@ async fn snapshot_from_timeline(open: &OpenTimeline) -> Result<TimelineSnapshot,
                 .unwrap_or_else(|| sender.clone()),
             _ => sender.clone(),
         };
-        let (kind, body) = describe_content(event.content());
         let mut body = body;
         if matches!(kind, "text" | "notice" | "emote" | "image" | "video") {
             body = strip_location_line(&body);
@@ -2431,6 +2493,7 @@ async fn snapshot_from_timeline(open: &OpenTimeline) -> Result<TimelineSnapshot,
             location_lon: location.map(|value| value.longitude),
             location_accuracy: location.map(|value| value.accuracy),
             location_ts: location.map(|value| value.timestamp_ms),
+            reactions: reaction_summaries(event, own_user_id),
         });
         if entries.len() >= MAX_TIMELINE_ENTRIES {
             break;
@@ -2444,22 +2507,47 @@ async fn snapshot_from_timeline(open: &OpenTimeline) -> Result<TimelineSnapshot,
     })
 }
 
+fn reaction_summaries(
+    event: &EventTimelineItem,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+) -> Vec<ReactionSummary> {
+    let mut reactions = Vec::new();
+    for (key, by_user) in event.reactions().iter() {
+        if key.is_empty() || key.chars().count() > 64 || key.chars().any(char::is_control) {
+            continue;
+        }
+        reactions.push(ReactionSummary {
+            key: key.clone(),
+            count: u32::try_from(by_user.len()).unwrap_or(u32::MAX),
+            own: own_user_id.is_some_and(|user_id| by_user.contains_key(user_id)),
+        });
+    }
+    reactions
+}
+
 fn describe_content(content: &TimelineItemContent) -> (&'static str, String) {
     use matrix_sdk_ui::timeline::MsgLikeKind;
 
     let TimelineItemContent::MsgLike(msg_like) = content else {
         return match content {
-            TimelineItemContent::MembershipChange(_) => {
-                ("system", "Room membership changed".to_owned())
+            TimelineItemContent::MembershipChange(change) => {
+                ("system", describe_membership_change(change))
             }
-            TimelineItemContent::ProfileChange(_) => {
-                ("system", "Member profile changed".to_owned())
+            TimelineItemContent::ProfileChange(change) => {
+                ("system", describe_profile_change(change))
             }
+            TimelineItemContent::OtherState(state) => ("system", describe_other_state(state)),
             TimelineItemContent::FailedToParseMessageLike { .. }
             | TimelineItemContent::FailedToParseState { .. } => {
                 ("unsupported", "Unsupported Matrix event".to_owned())
             }
-            _ => ("unsupported", "Unsupported Matrix event".to_owned()),
+            TimelineItemContent::CallInvite => ("system", "Call invite".to_owned()),
+            TimelineItemContent::RtcNotification { .. } => {
+                ("system", "Call notification".to_owned())
+            }
+            TimelineItemContent::MsgLike(_) => {
+                ("unsupported", "Unsupported Matrix event".to_owned())
+            }
         };
     };
     match &msg_like.kind {
@@ -2489,7 +2577,17 @@ fn describe_content(content: &TimelineItemContent) -> (&'static str, String) {
             "Sticker messages are not shown yet".to_owned(),
         ),
         MsgLikeKind::Poll(_) => ("unsupported", "Polls are not shown yet".to_owned()),
-        MsgLikeKind::Other(_) => ("unsupported", "Unsupported Matrix message".to_owned()),
+        MsgLikeKind::Other(other) => {
+            let event_type = other.event_type().to_string();
+            if event_type == "m.reaction" {
+                ("reaction", String::new())
+            } else {
+                (
+                    "unsupported",
+                    format!("Unsupported Matrix event ({event_type})"),
+                )
+            }
+        }
         MsgLikeKind::LiveLocation(state) => (
             "live_location",
             state
@@ -2499,6 +2597,142 @@ fn describe_content(content: &TimelineItemContent) -> (&'static str, String) {
                 .to_owned(),
         ),
     }
+}
+
+fn describe_membership_change(change: &matrix_sdk_ui::timeline::RoomMembershipChange) -> String {
+    use matrix_sdk::ruma::events::StateEventContentChange;
+    use matrix_sdk_ui::timeline::MembershipChange;
+
+    let user_id = change.user_id().to_string();
+    let actor = actor_label(change.display_name().as_deref(), &user_id);
+    let action = match change.change() {
+        Some(MembershipChange::Joined) => "joined the room",
+        Some(MembershipChange::Left) => "left the room",
+        Some(MembershipChange::Banned) => "was banned from the room",
+        Some(MembershipChange::Unbanned) => "was unbanned",
+        Some(MembershipChange::Kicked) => "was kicked from the room",
+        Some(MembershipChange::Invited) => "was invited",
+        Some(MembershipChange::KickedAndBanned) => "was kicked and banned",
+        Some(MembershipChange::InvitationAccepted) => "accepted the invitation",
+        Some(MembershipChange::InvitationRejected) => "rejected the invitation",
+        Some(MembershipChange::InvitationRevoked) => "had their invitation revoked",
+        Some(MembershipChange::Knocked) => "asked to join the room",
+        Some(MembershipChange::KnockAccepted) => "had their request to join accepted",
+        Some(MembershipChange::KnockRetracted) => "withdrew their request to join",
+        Some(MembershipChange::KnockDenied) => "had their request to join denied",
+        _ => "membership changed",
+    };
+    let reason = match change.content() {
+        StateEventContentChange::Original { content, .. } => content
+            .reason
+            .as_deref()
+            .map(|reason| clean_system_text(reason, 200))
+            .filter(|reason| !reason.is_empty()),
+        StateEventContentChange::Redacted(_) => None,
+    };
+    match reason {
+        Some(reason) => format!("{actor} {action}: {reason}"),
+        None => format!("{actor} {action}"),
+    }
+}
+
+fn describe_profile_change(change: &matrix_sdk_ui::timeline::MemberProfileChange) -> String {
+    let user_id = change.user_id().to_string();
+    let display_change = change.displayname_change();
+    let preferred_name = display_change
+        .as_ref()
+        .and_then(|change| change.new.as_deref().or(change.old.as_deref()));
+    let actor = actor_label(preferred_name, &user_id);
+    let mut parts = Vec::new();
+    if let Some(display) = display_change {
+        match (&display.old, &display.new) {
+            (None, Some(new_name)) => parts.push(format!(
+                "set display name to “{}”",
+                clean_system_text(new_name, 120)
+            )),
+            (Some(old_name), None) => parts.push(format!(
+                "removed display name (was “{}”)",
+                clean_system_text(old_name, 120)
+            )),
+            (Some(old_name), Some(new_name)) => parts.push(format!(
+                "changed display name from “{}” to “{}”",
+                clean_system_text(old_name, 120),
+                clean_system_text(new_name, 120)
+            )),
+            (None, None) => {}
+        }
+    }
+    if let Some(avatar) = change.avatar_url_change() {
+        match (&avatar.old, &avatar.new) {
+            (None, Some(_)) => parts.push("set avatar".to_owned()),
+            (Some(_), None) => parts.push("removed avatar".to_owned()),
+            (Some(_), Some(_)) => parts.push("changed avatar".to_owned()),
+            (None, None) => {}
+        }
+    }
+    if parts.is_empty() {
+        format!("{actor} updated profile")
+    } else {
+        format!("{actor} {}", parts.join(" and "))
+    }
+}
+
+fn describe_other_state(state: &matrix_sdk_ui::timeline::OtherState) -> String {
+    use matrix_sdk::ruma::events::StateEventContentChange;
+    use matrix_sdk_ui::timeline::AnyOtherStateEventContentChange as Content;
+
+    match state.content() {
+        Content::RoomName(StateEventContentChange::Original { content, .. }) => format!(
+            "Room name changed to “{}”",
+            clean_system_text(&content.name, 200)
+        ),
+        Content::RoomTopic(StateEventContentChange::Original { content, .. }) => format!(
+            "Room topic changed to “{}”",
+            clean_system_text(&content.topic, 300)
+        ),
+        Content::RoomAvatar(_) => "Room avatar changed".to_owned(),
+        Content::RoomEncryption(_) => "Room encryption settings changed".to_owned(),
+        Content::RoomJoinRules(_) => "Room join rules changed".to_owned(),
+        Content::RoomHistoryVisibility(_) => "Room history visibility changed".to_owned(),
+        Content::RoomGuestAccess(_) => "Room guest access changed".to_owned(),
+        Content::RoomCanonicalAlias(_) => "Room canonical alias changed".to_owned(),
+        Content::RoomPinnedEvents(_) => "Pinned messages changed".to_owned(),
+        Content::RoomPowerLevels(_) => "Room permissions changed".to_owned(),
+        Content::RoomServerAcl(_) => "Room server ACL changed".to_owned(),
+        Content::RoomTombstone(_) => "Room was upgraded".to_owned(),
+        Content::RoomCreate(_) => "Room created".to_owned(),
+        other => format!("{} changed", other.event_type()),
+    }
+}
+
+fn actor_label(display_name: Option<&str>, user_id: &str) -> String {
+    match display_name
+        .map(|name| clean_system_text(name, 100))
+        .filter(|name| !name.is_empty())
+    {
+        Some(name) if name != user_id => format!("{name} ({user_id})"),
+        _ => user_id.to_owned(),
+    }
+}
+
+fn clean_system_text(value: &str, maximum: usize) -> String {
+    let flattened: String = value
+        .chars()
+        .map(|character| {
+            if character.is_control() || character == '\n' || character == '\r' {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    flattened
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(maximum)
+        .collect()
 }
 
 fn connection_name(state: &Arc<AtomicU8>) -> String {
@@ -3371,6 +3605,7 @@ mod tests {
         assert!(capabilities.contains("room.sendText"));
         assert!(capabilities.contains("room.sendMapItem"));
         assert!(capabilities.contains("room.sendAttachment"));
+        assert!(capabilities.contains("room.toggleReaction"));
         assert!(capabilities.contains("room.mapItemCot"));
         assert!(capabilities.contains("room.locationRule"));
         assert!(capabilities.contains("liveLocations.list"));
@@ -3420,6 +3655,27 @@ mod tests {
         );
         assert!(validate_oauth_homeserver("http://matrix.meritak.fi/").is_err());
         assert!(validate_oauth_homeserver("https://matrix.meritak.fi/ bad").is_err());
+    }
+
+    #[test]
+    fn system_event_text_is_sanitized_and_actor_labels_are_readable() {
+        assert_eq!(
+            actor_label(Some("Alice\nAdmin"), "@alice:example.org"),
+            "Alice Admin (@alice:example.org)"
+        );
+        assert_eq!(
+            actor_label(Some(""), "@alice:example.org"),
+            "@alice:example.org"
+        );
+        assert_eq!(
+            actor_label(Some("@alice:example.org"), "@alice:example.org"),
+            "@alice:example.org"
+        );
+        assert_eq!(
+            clean_system_text("  kicked \n because\tspam  ", 100),
+            "kicked because spam"
+        );
+        assert_eq!(clean_system_text("abcdef", 3), "abc");
     }
 
     #[test]

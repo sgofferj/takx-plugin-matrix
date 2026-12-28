@@ -5,6 +5,7 @@ import net.gofferje.takx.matrix.model.DiscoveredServer;
 import net.gofferje.takx.matrix.model.LiveLocationShare;
 import net.gofferje.takx.matrix.model.LocationFix;
 import net.gofferje.takx.matrix.model.MapSharePayload;
+import net.gofferje.takx.matrix.model.ReactionSummary;
 import net.gofferje.takx.matrix.model.RoomSummary;
 import net.gofferje.takx.matrix.model.SecurityStatus;
 import net.gofferje.takx.matrix.model.SessionStatus;
@@ -1847,6 +1848,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         {
             addLocationChip(bubble, entry, own);
         }
+        if (!"system".equals(entry.kind()) && !"redacted".equals(entry.kind()))
+        {
+            addReactionControls(bubble, entry);
+        }
         String state = entry.sendState();
         if (own && ("sending".equals(state) || "failed".equals(state)))
         {
@@ -1896,6 +1901,101 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         });
         bubble.add(Box.createVerticalStrut(4));
         bubble.add(location);
+    }
+
+    private void addReactionControls(RoundedPanel bubble, TimelineEntry entry)
+    {
+        List<ReactionSummary> reactions = entry.reactions();
+        if (reactions.isEmpty() && entry.itemId() == null)
+        {
+            return;
+        }
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        row.setOpaque(false);
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        for (ReactionSummary reaction : reactions)
+        {
+            if (reaction == null || reaction.key() == null || reaction.key().isEmpty())
+            {
+                continue;
+            }
+            JButton chip = new JButton(displayReactionKey(reaction.key()) + " " + reaction.count());
+            styleReactionButton(chip, reaction.own());
+            chip.setToolTipText(reaction.own()
+                ? "Remove your " + reaction.key() + " reaction"
+                : "React with " + reaction.key());
+            chip.addActionListener(event -> toggleReaction(entry, reaction.key()));
+            row.add(chip);
+        }
+        JButton add = new JButton("React");
+        styleReactionButton(add, false);
+        add.setToolTipText("Add a reaction");
+        add.addActionListener(event -> showReactionPicker(add, entry));
+        row.add(add);
+        bubble.add(Box.createVerticalStrut(4));
+        bubble.add(row);
+    }
+
+    private void styleReactionButton(JButton button, boolean own)
+    {
+        UiPalette.styleSecondaryButton(button, palette);
+        button.setFont(button.getFont().deriveFont(Font.PLAIN, 11f));
+        button.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(own ? palette.accent : palette.border),
+            BorderFactory.createEmptyBorder(2, 6, 2, 6)));
+        if (own)
+        {
+            button.setBackground(palette.selected);
+        }
+    }
+
+    private static String displayReactionKey(String key)
+    {
+        int count = key.codePointCount(0, key.length());
+        if (count <= 16)
+        {
+            return key;
+        }
+        int end = key.offsetByCodePoints(0, 16);
+        return key.substring(0, end) + "…";
+    }
+
+    private void showReactionPicker(JButton anchor, TimelineEntry entry)
+    {
+        javax.swing.JPopupMenu menu = new javax.swing.JPopupMenu();
+        for (String key : List.of("👍", "❤️", "😂", "😮", "😢", "🎉", "🙏", "👀"))
+        {
+            javax.swing.JMenuItem item = new javax.swing.JMenuItem(key);
+            item.addActionListener(event -> toggleReaction(entry, key));
+            menu.add(item);
+        }
+        menu.addSeparator();
+        javax.swing.JMenuItem custom = new javax.swing.JMenuItem("Custom…");
+        custom.addActionListener(event ->
+        {
+            String value = (String) javax.swing.JOptionPane.showInputDialog(
+                this,
+                "Reaction (emoji or short text):",
+                "React",
+                javax.swing.JOptionPane.QUESTION_MESSAGE,
+                null,
+                null,
+                "👍");
+            if (value != null && !value.trim().isEmpty())
+            {
+                toggleReaction(entry, value.trim());
+            }
+        });
+        menu.add(custom);
+        menu.show(anchor, 0, anchor.getHeight());
+    }
+
+    private void toggleReaction(TimelineEntry entry, String key)
+    {
+        if (controller != null && selectedRoomId != null && entry.itemId() != null)
+        {
+            controller.toggleReaction(selectedRoomId, entry.itemId(), key);
+        }
     }
 
     private static String formatCoordinate(double value)
