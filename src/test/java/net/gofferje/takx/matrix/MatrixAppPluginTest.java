@@ -1,11 +1,15 @@
 package net.gofferje.takx.matrix;
 
+import gov.takx.api.ui.UISpaceStateChangeEvent;
+import jakarta.enterprise.event.Observes;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 class MatrixAppPluginTest
 {
@@ -20,5 +24,17 @@ class MatrixAppPluginTest
         assertThat(Modifier.isPublic(constructor.getModifiers()))
             .as("Weld requires a public no-argument constructor")
             .isTrue();
+    }
+
+    @Test
+    void observesTakxDockableCloseEvents() throws Exception
+    {
+        Method method = MatrixAppPlugin.class.getMethod(
+            "onUISpaceStateChange", UISpaceStateChangeEvent.class);
+        assertThat(method.getParameters()[0].isAnnotationPresent(Observes.class))
+            .as("TAKX CDI must deliver dockable close events to the plugin")
+            .isTrue();
+        assertThatCode(() -> new MatrixAppPlugin().onUISpaceStateChange(null))
+            .doesNotThrowAnyException();
     }
 }

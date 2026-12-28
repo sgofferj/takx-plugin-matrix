@@ -25,10 +25,12 @@ import gov.takx.api.plugin.app.IAppPluginManager;
 import gov.takx.api.plugin.support.SupportedPlatformVersion;
 import gov.takx.api.ui.ComponentPosition;
 import gov.takx.api.ui.IUISpaceManager;
+import gov.takx.api.ui.UISpaceStateChangeEvent;
 import gov.takx.api.mapobject.IMapObjectManager;
 import gov.takx.api.ui.contextmenu.IContextMenuManager;
 import gov.takx.platform.ui.ComponentDescriptor;
 import gov.takx.platform.ui.ComponentDescriptorBuilder;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import net.gofferje.takx.matrix.model.LiveLocationShare;
 import net.gofferje.takx.matrix.model.LocationFix;
@@ -44,14 +46,12 @@ import net.gofferje.takx.matrix.ui.MatrixPanel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.swing.JDialog;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
-import java.awt.Dialog;
-import java.awt.Dimension;
+import java.awt.Component;
+import java.awt.GraphicsEnvironment;
+import java.awt.Rectangle;
 import java.awt.Window;
-import java.awt.event.WindowAdapter;
-import java.awt.event.WindowEvent;
 import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
@@ -97,7 +97,7 @@ public class MatrixAppPlugin extends AAppPlugin
     private volatile LiveLocationMarkerService liveLocationMarkerService;
     private final Map<String, ChatWindow> chatWindows = new ConcurrentHashMap<>();
 
-    private record ChatWindow(RoomSummary room, JDialog dialog, MatrixPanel panel)
+    private record ChatWindow(RoomSummary room, MatrixPanel component)
     {
     }
 
@@ -481,64 +481,178 @@ public class MatrixAppPlugin extends AAppPlugin
             return;
         }
         MatrixWorkspaceController currentController = controller;
-        if (room == null || currentController == null || room.roomId() == null)
+        IUISpaceManager uiSpaceManager = delegate.getUISpaceManager();
+        if (room == null || currentController == null || room.roomId() == null
+            || uiSpaceManager == null)
         {
             return;
         }
         ChatWindow existing = chatWindows.get(room.roomId());
         if (existing != null)
         {
-            existing.dialog().toFront();
-            existing.dialog().requestFocus();
+            uiSpaceManager.showComponent(existing.component());
             return;
         }
-        Window owner = panel == null ? null : SwingUtilities.getWindowAncestor(panel);
-        JDialog dialog = new JDialog(
-            owner, "Matrix — " + (room.name() == null ? room.roomId() : room.name()),
-            Dialog.ModalityType.MODELESS);
+        String title = chatTitle(room);
         MatrixPanel chatPanel = new MatrixPanel(true);
         chatPanel.setController(currentController);
-        ChatWindow[] holder = new ChatWindow[1];
-        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
-        dialog.setContentPane(chatPanel);
-        dialog.setMinimumSize(new Dimension(340, 320));
-        dialog.setSize(560, 640);
-        ChatWindow window = new ChatWindow(room, dialog, chatPanel);
-        holder[0] = window;
+        chatPanel.setMapImportHandler(this::requestImportMapItem);
+        chatPanel.setLocationProvider(this::currentUserLocation);
+        chatPanel.setLocationActionHandler(this::showLocationOnMap);
+        chatPanel.setLiveLocationsHandler(this::updateLiveLocations);
+        chatPanel.setCloseSelfHandler(() ->
+            SwingUtilities.invokeLater(() -> closeChatWindow(room.roomId())));
+        ChatWindow window = new ChatWindow(room, chatPanel);
         chatWindows.put(room.roomId(), window);
-        chatPanel.setCloseSelfHandler(dialog::dispose);
-        dialog.addWindowListener(new WindowAdapter()
-        {
-            @Override
-            public void windowClosed(WindowEvent event)
-            {
-                ChatWindow closed = holder[0];
-                currentController.removeListener(chatPanel);
-                currentController.closeRoom(room.roomId());
-                if (closed != null)
-                {
-                    chatWindows.remove(room.roomId(), closed);
-                }
-            }
-        });
+        ComponentDescriptor descriptor = new ComponentDescriptorBuilder(
+            MatrixPanel.class, room.roomId(), title)
+            .setIcon(getClass().getClassLoader().getResource("icons/matrix.svg"))
+            .setTooltipText("Matrix chat — " + title)
+            .setComponentPosition(ComponentPosition.RIGHT)
+            .setToolbarButtonVisible(false)
+            .setCloseable(true)
+            .setExternalizable(true)
+            .setExternalizedRect(nextChatWindowRect())
+            .build();
         chatPanel.onSettings(currentController.settings());
         chatPanel.onStatus(currentController.currentStatus(), null);
         chatPanel.showRoom(room);
-        dialog.setLocationRelativeTo(owner);
-        int offset = (chatWindows.size() % 6) * 26;
-        dialog.setLocation(dialog.getX() + offset, dialog.getY() + offset);
-        dialog.setVisible(true);
+        try
+        {
+            uiSpaceManager.addComponent(descriptor, chatPanel);
+            uiSpaceManager.setComponentTitleText(chatPanel, title);
+            uiSpaceManager.showExternalizedComponent(chatPanel, true);
+        }
+        catch (RuntimeException e)
+        {
+            LOG.warn("Could not open Matrix chat dockable: {}", e.toString());
+            closeChatWindowOnEdt(room.roomId());
+        }
+    }
+
+    private static String chatTitle(RoomSummary room)
+    {
+        String name = room.name();
+        if (name == null || name.isBlank())
+        {
+            name = room.roomId();
+        }
+        return "Matrix — " + name;
+    }
+
+    private Rectangle nextChatWindowRect()
+    {
+        Window owner = panel == null ? null : SwingUtilities.getWindowAncestor(panel);
+        Rectangle area;
+        if (owner != null && owner.getWidth() > 0 && owner.getHeight() > 0)
+        {
+            area = owner.getBounds();
+        }
+        else
+        {
+            area = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        }
+        int width = Math.max(360, Math.min(520, area.width - 120));
+        int height = Math.max(380, Math.min(660, area.height - 100));
+        int cascade = (chatWindows.size() % 6) * 28;
+        int x = area.x + Math.max(30, (area.width - width) / 2) + cascade;
+        int y = area.y + Math.max(30, (area.height - height) / 2) + cascade;
+        if (x + width > area.x + area.width)
+        {
+            x = area.x + area.width - width - 10;
+        }
+        if (y + height > area.y + area.height)
+        {
+            y = area.y + area.height - height - 10;
+        }
+        return new Rectangle(Math.max(area.x, x), Math.max(area.y, y), width, height);
+    }
+
+    /** Keeps dockable chat windows synchronized with TAKX's docking lifecycle. */
+    public void onUISpaceStateChange(@Observes UISpaceStateChangeEvent event)
+    {
+        if (event == null
+            || event.getState() != UISpaceStateChangeEvent.DockingState.Closed)
+        {
+            return;
+        }
+        Component component = event.getComponent();
+        if (!(component instanceof MatrixPanel chatPanel))
+        {
+            return;
+        }
+        String roomId = null;
+        for (Map.Entry<String, ChatWindow> entry : chatWindows.entrySet())
+        {
+            if (entry.getValue().component() == chatPanel)
+            {
+                roomId = entry.getKey();
+                break;
+            }
+        }
+        if (roomId == null)
+        {
+            return;
+        }
+        String closedRoomId = roomId;
+        SwingUtilities.invokeLater(() -> closeChatWindow(closedRoomId));
+    }
+
+    private void closeChatWindow(String roomId)
+    {
+        if (!SwingUtilities.isEventDispatchThread())
+        {
+            SwingUtilities.invokeLater(() -> closeChatWindow(roomId));
+            return;
+        }
+        closeChatWindowOnEdt(roomId);
+    }
+
+    private void closeChatWindowOnEdt(String roomId)
+    {
+        if (roomId == null)
+        {
+            return;
+        }
+        ChatWindow window = chatWindows.remove(roomId);
+        if (window == null)
+        {
+            return;
+        }
+        MatrixPanel chatPanel = window.component();
+        chatPanel.setCloseSelfHandler(null);
+        chatPanel.setMapImportHandler(null);
+        chatPanel.setLocationProvider(null);
+        chatPanel.setLocationActionHandler(null);
+        chatPanel.setLiveLocationsHandler(null);
+        chatPanel.setController(null);
+        MatrixWorkspaceController currentController = controller;
+        if (currentController != null)
+        {
+            currentController.closeRoom(roomId);
+        }
+        IUISpaceManager uiSpaceManager = delegate.getUISpaceManager();
+        if (uiSpaceManager != null)
+        {
+            try
+            {
+                uiSpaceManager.removeComponent(chatPanel);
+            }
+            catch (RuntimeException e)
+            {
+                LOG.debug("Could not remove Matrix chat dockable: {}", e.toString());
+            }
+        }
     }
 
     private void closeAllChatWindows()
     {
         Runnable task = () ->
         {
-            for (ChatWindow window : List.copyOf(chatWindows.values()))
+            for (String roomId : List.copyOf(chatWindows.keySet()))
             {
-                window.dialog().dispose();
+                closeChatWindowOnEdt(roomId);
             }
-            chatWindows.clear();
         };
         if (SwingUtilities.isEventDispatchThread())
         {
@@ -546,7 +660,18 @@ public class MatrixAppPlugin extends AAppPlugin
         }
         else
         {
-            SwingUtilities.invokeLater(task);
+            try
+            {
+                SwingUtilities.invokeAndWait(task);
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+            }
+            catch (Exception e)
+            {
+                LOG.debug("Matrix chat window cleanup failed: {}", e.toString());
+            }
         }
     }
 
