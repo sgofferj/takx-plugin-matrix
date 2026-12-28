@@ -1743,6 +1743,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     @Override
     public void onRecoveryKey(String recoveryKey)
     {
+        if (chatOnly)
+        {
+            return;
+        }
         if (securityDialog == null)
         {
             openSecurityDialog();
@@ -1796,8 +1800,12 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     }
 
     @Override
-    public void onTextQueued()
+    public void onTextQueued(String roomId)
     {
+        if (roomId != null && !roomId.equals(selectedRoomId))
+        {
+            return;
+        }
         composer.setText("");
         composer.requestFocusInWindow();
         setNotice("Message queued");

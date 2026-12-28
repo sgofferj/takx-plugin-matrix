@@ -66,7 +66,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
 
         void onRoomClosed();
 
-        void onTextQueued();
+        void onTextQueued(String roomId);
 
         void onNotice(String message);
 
@@ -715,7 +715,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             params.put("text", text);
             applyLocation(params, effectiveLocation);
             request("room.sendText", params, NORMAL_TIMEOUT);
-            publishTextQueued();
+            publishTextQueued(roomId);
             ObjectNode timelineParams = mapper.createObjectNode();
             timelineParams.put("roomId", roomId);
             JsonNode timeline = request("room.timeline", timelineParams, NORMAL_TIMEOUT);
@@ -1072,7 +1072,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             }
             applyLocation(params, effectiveLocation);
             request("room.sendAttachment", params, ATTACHMENT_TIMEOUT);
-            publishTextQueued();
+            publishTextQueued(roomId);
             publishNotice("Attachment queued");
             reloadRoom(roomId);
             return null;
@@ -1670,9 +1670,9 @@ public final class MatrixWorkspaceController implements AutoCloseable
         forEachListener(Listener::onRoomClosed);
     }
 
-    private void publishTextQueued()
+    private void publishTextQueued(String roomId)
     {
-        forEachListener(Listener::onTextQueued);
+        forEachListener(listener -> listener.onTextQueued(roomId));
     }
 
     private void publishNotice(String message)
