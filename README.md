@@ -28,8 +28,8 @@ basics are implemented; this is not yet a complete Matrix client.
   sidebar search indicators; join by room ID/alias, accept or decline invitations, and create/reuse
   encrypted direct messages
 - Settings dialog with **Interface mode** (Element: combined room list + chat workspace; TAKX:
-  room list panel plus separate TAKX-dockable chat panels that open as external windows and can be
-  docked into the TAKX layout, multiple chats open at once), an
+  room-list-only Matrix panel plus separate TAKX-dockable chat panels docked into the TAKX frame by
+  default, multiple chats open at once), an
   **OpenDefence Matrix compatibility** selector (Off by default, Receive only, Send only, Send and
   receive), and an optional TAKX notification for new messages in other rooms
 - Matrix room and account avatars fetched through the sidecar as bounded, safely re-encoded 96×96

@@ -138,6 +138,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private final List<RoomSummary> allRooms = new ArrayList<>();
 
     private final JPanel mainPanel = new JPanel(mainCards);
+    private JPanel sidebarPanel;
     private final JPanel roomAvatarHolder = new JPanel(new BorderLayout());
     private final JLabel roomTitle = new JLabel(" ");
     private final JLabel roomSubtitle = new JLabel(" ");
@@ -253,6 +254,11 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         return currentCard;
     }
 
+    boolean mainPaneAttached()
+    {
+        return mainPanel.getParent() == workspaceCard;
+    }
+
     public void setController(MatrixWorkspaceController controller)
     {
         if (this.controller != null)
@@ -266,6 +272,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             settings = controller.settings();
             updateLocationVisibility();
             updateEmptyStateText();
+            applyWorkspaceLayout();
         }
     }
 
@@ -616,12 +623,29 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         workspaceCard.setBackground(palette.window);
         if (!chatOnly)
         {
-            workspaceCard.add(buildSidebar(), BorderLayout.WEST);
+            sidebarPanel = buildSidebar();
         }
-        workspaceCard.add(buildMainArea(), BorderLayout.CENTER);
+        buildMainArea();
         workspaceNotice.setForeground(palette.muted);
         workspaceNotice.setBorder(BorderFactory.createEmptyBorder(4, 14, 6, 14));
+        applyWorkspaceLayout();
+    }
+
+    private void applyWorkspaceLayout()
+    {
+        boolean listOnly = !chatOnly && isTakxMode();
+        workspaceCard.removeAll();
+        if (!chatOnly && sidebarPanel != null)
+        {
+            workspaceCard.add(sidebarPanel, listOnly ? BorderLayout.CENTER : BorderLayout.WEST);
+        }
+        if (!listOnly)
+        {
+            workspaceCard.add(mainPanel, BorderLayout.CENTER);
+        }
         workspaceCard.add(workspaceNotice, BorderLayout.SOUTH);
+        workspaceCard.revalidate();
+        workspaceCard.repaint();
     }
 
     private JPanel buildSidebar()
@@ -878,7 +902,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
 
     private JPanel buildComposer()
     {
-        JPanel wrapper = new JPanel(new BorderLayout());
+        JPanel wrapper = new JPanel(new BorderLayout(0, 6));
         wrapper.setBackground(palette.window);
         wrapper.setBorder(BorderFactory.createEmptyBorder(8, 14, 12, 14));
         RoundedPanel box = new RoundedPanel(palette.surfaceAlt, 16);
@@ -935,16 +959,16 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         locationButton.setFocusPainted(false);
         locationButton.setToolTipText("Share your current position with messages in this room");
         locationButton.addActionListener(event -> toggleLocationShare());
-        JPanel composerActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        composerActions.setOpaque(false);
-        composerActions.add(attachButton);
-        composerActions.add(locationButton);
-        box.add(composerActions, BorderLayout.WEST);
-
         UiPalette.stylePrimaryButton(sendButton, palette);
         sendButton.addActionListener(event -> submitText());
         box.add(sendButton, BorderLayout.EAST);
         wrapper.add(box, BorderLayout.CENTER);
+
+        JPanel composerActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        composerActions.setOpaque(false);
+        composerActions.add(attachButton);
+        composerActions.add(locationButton);
+        wrapper.add(composerActions, BorderLayout.SOUTH);
         return wrapper;
     }
 
@@ -1866,6 +1890,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         }
         updateLocationVisibility();
         updateEmptyStateText();
+        applyWorkspaceLayout();
         if (lastTimeline != null && selectedRoomId != null
             && selectedRoomId.equals(lastTimeline.roomId()))
         {

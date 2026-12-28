@@ -88,11 +88,25 @@ class MatrixPanelTest
                 hiddenOff.set(!panel.locationToggleVisible());
                 panel.onSettings(new MatrixSettings(OpenDefenceMode.SEND_ONLY, true));
                 shownOn.set(panel.locationToggleVisible());
+                assertThat(panel.mainPaneAttached()).isTrue();
+                panel.onSettings(new MatrixSettings(
+                    OpenDefenceMode.OFF, true,
+                    net.gofferje.takx.matrix.settings.InterfaceMode.TAKX));
+                assertThat(panel.mainPaneAttached())
+                    .as("TAKX mode shows only the room-list panel in the Matrix window")
+                    .isFalse();
+                panel.onSettings(new MatrixSettings(
+                    OpenDefenceMode.OFF, true,
+                    net.gofferje.takx.matrix.settings.InterfaceMode.ELEMENT));
+                assertThat(panel.mainPaneAttached()).isTrue();
                 MatrixPanel chatOnly = new MatrixPanel(true);
                 assertThat(chatOnly.getMinimumSize().width).isLessThanOrEqualTo(320);
                 chatOnly.onSettings(new MatrixSettings(
                     OpenDefenceMode.OFF, true,
                     net.gofferje.takx.matrix.settings.InterfaceMode.TAKX));
+                assertThat(chatOnly.mainPaneAttached())
+                    .as("TAKX chat-only panels always keep their chat pane")
+                    .isTrue();
             }
             catch (Throwable error)
             {

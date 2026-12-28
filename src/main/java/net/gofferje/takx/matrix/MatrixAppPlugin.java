@@ -49,9 +49,6 @@ import org.slf4j.LoggerFactory;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
-import java.awt.GraphicsEnvironment;
-import java.awt.Rectangle;
-import java.awt.Window;
 import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
@@ -512,7 +509,6 @@ public class MatrixAppPlugin extends AAppPlugin
             .setToolbarButtonVisible(false)
             .setCloseable(true)
             .setExternalizable(true)
-            .setExternalizedRect(nextChatWindowRect())
             .build();
         chatPanel.onSettings(currentController.settings());
         chatPanel.onStatus(currentController.currentStatus(), null);
@@ -521,7 +517,7 @@ public class MatrixAppPlugin extends AAppPlugin
         {
             uiSpaceManager.addComponent(descriptor, chatPanel);
             uiSpaceManager.setComponentTitleText(chatPanel, title);
-            uiSpaceManager.showExternalizedComponent(chatPanel, true);
+            uiSpaceManager.showComponent(chatPanel);
         }
         catch (RuntimeException e)
         {
@@ -538,34 +534,6 @@ public class MatrixAppPlugin extends AAppPlugin
             name = room.roomId();
         }
         return "Matrix — " + name;
-    }
-
-    private Rectangle nextChatWindowRect()
-    {
-        Window owner = panel == null ? null : SwingUtilities.getWindowAncestor(panel);
-        Rectangle area;
-        if (owner != null && owner.getWidth() > 0 && owner.getHeight() > 0)
-        {
-            area = owner.getBounds();
-        }
-        else
-        {
-            area = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        }
-        int width = Math.max(360, Math.min(520, area.width - 120));
-        int height = Math.max(380, Math.min(660, area.height - 100));
-        int cascade = (chatWindows.size() % 6) * 28;
-        int x = area.x + Math.max(30, (area.width - width) / 2) + cascade;
-        int y = area.y + Math.max(30, (area.height - height) / 2) + cascade;
-        if (x + width > area.x + area.width)
-        {
-            x = area.x + area.width - width - 10;
-        }
-        if (y + height > area.y + area.height)
-        {
-            y = area.y + area.height - height - 10;
-        }
-        return new Rectangle(Math.max(area.x, x), Math.max(area.y, y), width, height);
     }
 
     /** Keeps dockable chat windows synchronized with TAKX's docking lifecycle. */
