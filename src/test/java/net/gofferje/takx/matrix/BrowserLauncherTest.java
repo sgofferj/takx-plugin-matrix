@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 class BrowserLauncherTest
 {
@@ -29,5 +30,14 @@ class BrowserLauncherTest
             .containsExactly("open", URL);
         assertThat(BrowserLauncher.fileCommands("Linux", "/tmp/a b.txt").get(0))
             .containsExactly("xdg-open", "/tmp/a b.txt");
+    }
+
+    @Test
+    void commandLauncherConsumesOutputAndStdinSafely()
+    {
+        String java = java.nio.file.Path.of(
+            System.getProperty("java.home"), "bin", "java").toString();
+        assertThatCode(() -> BrowserLauncher.runFirstSuccessful(List.of(
+            List.of(java, "-version")))).doesNotThrowAnyException();
     }
 }

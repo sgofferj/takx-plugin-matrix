@@ -55,7 +55,7 @@ final class BrowserLauncher
         }
     }
 
-    private static void runFirstSuccessful(List<List<String>> candidates) throws IOException
+    static void runFirstSuccessful(List<List<String>> candidates) throws IOException
     {
         IOException last = new IOException("No system browser or file launcher is available");
         for (List<String> command : candidates)
@@ -64,8 +64,16 @@ final class BrowserLauncher
             {
                 Process process = new ProcessBuilder(command)
                     .redirectErrorStream(true)
-                    .redirectInput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .start();
+                try
+                {
+                    process.getOutputStream().close();
+                }
+                catch (IOException ignored)
+                {
+                    // The process may have exited before its stdin could be closed.
+                }
                 boolean exited;
                 try
                 {
