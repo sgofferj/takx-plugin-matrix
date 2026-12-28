@@ -35,9 +35,9 @@ class BrowserLauncherTest
     @Test
     void commandLauncherConsumesOutputAndStdinSafely()
     {
-        String java = java.nio.file.Path.of(
+        String javaExecutable = java.nio.file.Path.of(
             System.getProperty("java.home"), "bin", "java").toString();
         assertThatCode(() -> BrowserLauncher.runFirstSuccessful(List.of(
-            List.of(java, "-version")))).doesNotThrowAnyException();
+            List.of(javaExecutable, "-version")))).doesNotThrowAnyException();
     }
 }
