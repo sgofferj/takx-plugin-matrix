@@ -10,7 +10,7 @@ group = "net.gofferje.takx.matrix"
 description = "TAKX Matrix — dedicated Matrix workspace backed by the Matrix Rust SDK"
 
 ext {
-    takxInstallDir = "/opt/TAKX"
+    takxInstallDir = project.findProperty('takxInstallDir') ?: "/opt/TAKX"
     pluginInstallDir = "${takxInstallDir}/plugins" as GStringImpl
     platform = 'linux'
     takKernelVersion = '9.29.0'
@@ -73,23 +73,37 @@ wrapper {
 def hostOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
 def hostArch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
 def x86_64 = hostArch in ['amd64', 'x86_64']
-def nativeTarget
-def executableSuffix
+def hostNativeTarget
 if (hostOs.contains('linux') && x86_64) {
-    nativeTarget = 'linux-x86_64'
-    executableSuffix = ''
+    hostNativeTarget = 'linux-x86_64'
 } else if (hostOs.contains('windows') && x86_64) {
-    nativeTarget = 'windows-x86_64'
-    executableSuffix = '.exe'
+    hostNativeTarget = 'windows-x86_64'
 } else {
     throw new GradleException("Unsupported sidecar host: ${hostOs}/${hostArch}; expected Linux or Windows x86_64")
 }
 
+def supportedNativeTargets = ['linux-x86_64', 'windows-x86_64']
+def requestedNativeTarget = project.findProperty('releaseTarget')?.toString()?.trim()
+def nativeTarget = requestedNativeTarget ? requestedNativeTarget : hostNativeTarget
+if (!supportedNativeTargets.contains(nativeTarget)) {
+    throw new GradleException("Unsupported releaseTarget '${nativeTarget}'; expected one of ${supportedNativeTargets}")
+}
+def executableSuffix = nativeTarget == 'windows-x86_64' ? '.exe' : ''
+def hostExecutableSuffix = hostNativeTarget == 'windows-x86_64' ? '.exe' : ''
 def executableName = "takx-matrixd${executableSuffix}"
 def releaseBuild = gradle.startParameter.projectProperties.containsKey('release')
 def cargoProfile = releaseBuild ? 'release' : 'debug'
 def sidecarBinary = file("sidecar/target/${cargoProfile}/${executableName}")
-def cargoOnPath = "cargo${executableSuffix}"
+def providedSidecarPath = project.findProperty('sidecarBinary')?.toString()?.trim()
+def providedSidecar = providedSidecarPath ? file(providedSidecarPath) : null
+if (providedSidecar != null && !providedSidecar.isFile()) {
+    throw new GradleException("Provided sidecar binary does not exist: ${providedSidecar}")
+}
+if (nativeTarget != hostNativeTarget && providedSidecar == null) {
+    throw new GradleException(
+        "Cross-target packaging for ${nativeTarget} requires -PsidecarBinary=<path to ${executableName}>")
+}
+def cargoOnPath = "cargo${hostExecutableSuffix}"
 def cargoInRustup = file("${System.getProperty('user.home')}/.cargo/bin/${cargoOnPath}")
 def cargoExecutable = System.getenv('CARGO') ?: (cargoInRustup.isFile() ? cargoInRustup.absolutePath : cargoOnPath)
 
@@ -149,13 +163,19 @@ tasks.register('rustCheck') {
     dependsOn 'cargoFmt', 'cargoClippy', 'cargoTest'
 }
 
-def sidecarPackageTask = releaseBuild ? tasks.named('sidecarRelease') : tasks.named('sidecarDebug')
+def sidecarPackageTask = providedSidecar == null
+    ? (releaseBuild ? tasks.named('sidecarRelease') : tasks.named('sidecarDebug'))
+    : null
 
 processResources {
-    dependsOn sidecarPackageTask
-    from(sidecarBinary.parentFile) {
-        include executableName
+    if (sidecarPackageTask != null) {
+        dependsOn sidecarPackageTask
+    }
+    def packagedSidecar = providedSidecar != null ? providedSidecar : sidecarBinary
+    from(packagedSidecar.parentFile) {
+        include packagedSidecar.name
         into "native/${nativeTarget}"
+        rename { executableName }
     }
 }
 

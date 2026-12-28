@@ -3,12 +3,14 @@
 A dedicated Matrix workspace for [TAKX](https://www.tak.gov/), implemented as a Java 17 app plugin
 with a Rust sidecar based on the Matrix Rust SDK.
 
-**Status:** early development. The foundation, encrypted chat slice, and verification/recovery
-basics are implemented; this is not yet a complete Matrix client.
+**Status:** early development (0.1.0). The encrypted chat slice, attachments, E2EE
+verification/recovery, interface modes, and optional OpenDefence compatibility features are
+implemented; this is not yet a complete Matrix client.
 
 ## Currently implemented
 
-- Dedicated Element-style Swing workspace inside TAKX, separate from native TAKX chat/GeoChat
+- Dedicated Swing Matrix workspace inside TAKX, separate from native TAKX chat/GeoChat, with
+  Element-style combined and TAKX-style room-list/dockable-chat interface modes
 - Neutral empty startup pane until the sidecar reports account/session status
 - Password sign-in and browser OAuth 2.0 through MAS with dynamic client registration, PKCE,
   loopback callback, and refresh-token rotation; the raw password is used only for login and never
@@ -29,9 +31,9 @@ basics are implemented; this is not yet a complete Matrix client.
   encrypted direct messages
 - Settings dialog with **Interface mode** (Element: combined room list + chat workspace; TAKX:
   room-list-only Matrix panel plus separate TAKX-dockable chat panels docked into the TAKX frame by
-  default, multiple chats open at once), an
-  **OpenDefence Matrix compatibility** selector (Off by default, Receive only, Send only, Send and
-  receive), and an optional TAKX notification for new messages in other rooms
+  default, multiple chats open at once), an **OpenDefence Matrix compatibility** selector (Off by
+  default, Receive only, Send only, Send and receive), and an optional TAKX notification for new
+  messages in other rooms
 - Matrix room and account avatars fetched through the sidecar as bounded, safely re-encoded 96×96
   PNG thumbnails and cached locally; initials avatars are the fallback
 - Cached/live room timelines rendered as message bubbles with day separators, sender grouping and
@@ -72,22 +74,38 @@ basics are implemented; this is not yet a complete Matrix client.
   ≤100 markers, 5 s polling) and shows friendly ground markers via the internal CoT receiver only;
   markers are removed when the share ends, rooms are left, or you sign out
 - Background sync with reconnect/error status
-- Windows x86_64 and Linux x86_64 sidecar build configuration and CI workflow
+- Linux x86_64 and Windows x86_64 sidecar builds and CI checks (fmt, clippy, tests, release
+  executable artifacts); Gradle assembles platform-specific plugin release archives
 - Unsigned CIV TAKX plugin jars (signing is not currently required for CIV plugins)
 
-## Planned before v0.1.0
+## Releases
+
+Platform-specific release archives are published on
+[GitHub Releases](https://github.com/sgofferj/takx-plugin-matrix/releases):
+
+- `plugin.matrix-<version>-linux-x86_64.zip`
+- `plugin.matrix-<version>-windows-x86_64.zip`
+
+Each archive contains the stable jar filename `plugin.matrix-<version>.jar` with only the matching
+native sidecar (`native/linux-x86_64/takx-matrixd` or
+`native/windows-x86_64/takx-matrixd.exe`). Extract the jar into the TAKX `plugins` directory and
+restart TAKX. Linux and Windows release jars are unsigned CIV builds.
+
+## Planned next
 
 - Attachment hardening (large/malicious media fixtures, transfer progress/cancel)
-- Release packaging, dependency/SBOM checks and clean-VM smoke tests
+- Dependency/SBOM checks, automated CI assembly of full plugin archives, and clean-VM smoke tests
 - Streamed sidecar events instead of UI polling, request cancellation, and protocol schema fixtures
+- Legacy Matrix SSO fallback (native MAS OAuth is implemented)
 - Live end-to-end OAuth and verification/recovery testing against designated test accounts
 - Later ODMatrix compatibility: optional KML/KMZ/GPX overlay import, calls and polls (out of the
   current compatibility scope)
 
 ## Build and local install
 
-Requirements: JDK 17, the offline TAKX SDK/install at `/opt/TAKX`, and Rust toolchain `1.101.0`
-(installed automatically by `rustup` from `rust-toolchain.toml`).
+Requirements: JDK 17, the offline TAKX SDK/install at `/opt/TAKX` (override with
+`-PtakxInstallDir=<path>`), and Rust toolchain `1.101.0` (installed automatically by `rustup` from
+`rust-toolchain.toml`).
 
 ```bash
 ./gradlew build
@@ -97,8 +115,24 @@ Requirements: JDK 17, the offline TAKX SDK/install at `/opt/TAKX`, and Rust tool
 
 `install` copies the plugin jar into `/opt/TAKX/plugins`. `releaseArchive` writes
 `build/dist/plugin.matrix-<version>-<target>.zip` containing only
-`plugin.matrix-<version>.jar` for the current host platform. The jar embeds only the sidecar
-executable built for the current host OS/architecture.
+`plugin.matrix-<version>.jar`. The jar embeds only the sidecar executable built for the target
+platform.
+
+Build final release archives with `-Prelease -Pfinal`:
+
+```bash
+# Linux x86_64 (or the current Linux host architecture target)
+./gradlew -Prelease -Pfinal releaseArchive
+
+# Windows x86_64 archive assembled on Linux from the CI sidecar artifact
+./gradlew -Prelease -Pfinal -PreleaseTarget=windows-x86_64 \
+  -PsidecarBinary=/path/to/takx-matrixd.exe releaseArchive
+```
+
+Without `-PreleaseTarget`, the host target is used and Gradle builds the sidecar locally in
+release mode. Cross-target packaging requires `-PsidecarBinary=<path>` pointing to the matching
+sidecar executable built by the CI workflow (or on the target OS). `-Prelease` enables the
+release build profile and `-Pfinal` removes the `-SNAPSHOT` suffix from the version.
 
 Useful sidecar checks:
 
@@ -112,8 +146,7 @@ cargo test --locked
 ## Documentation
 
 - [IPC protocol](protocol/README.md)
-- Local development design notes live alongside the working tree (`../TAKX-plugin-matrix.md` and
-  `../TAKX-plugin-matrix-opendefence.md`) and are not part of this repository.
+- Implementation notes and architecture details are documented inline in the source tree.
 
 ## Development test environment
 
@@ -133,4 +166,6 @@ Use designated non-production accounts only. No credentials are stored in this r
 
 Matrix Rust SDK and other third-party components retain their own licences. The bundled SAS emoji
 PNG graphics are from Twemoji (© Twitter, Inc and other contributors, CC-BY 4.0); see
-`src/main/resources/emoji/NOTICE.txt`. Third-party notices will be included with release packages.
+`src/main/resources/emoji/NOTICE.txt` (included in the plugin jar). Release archives are built from
+the source in this repository under GPLv3; review third-party dependency licences before
+redistribution.
