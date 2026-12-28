@@ -17,6 +17,7 @@ class MatrixSettingsTest
     {
         assertThat(MatrixSettings.DEFAULTS.openDefenceMode()).isEqualTo(OpenDefenceMode.OFF);
         assertThat(MatrixSettings.DEFAULTS.notifyNewMessages()).isTrue();
+        assertThat(MatrixSettings.DEFAULTS.interfaceMode()).isEqualTo(InterfaceMode.ELEMENT);
         assertThat(OpenDefenceMode.OFF.allowsReceive()).isFalse();
         assertThat(OpenDefenceMode.OFF.allowsSend()).isFalse();
         assertThat(OpenDefenceMode.RECEIVE_ONLY.allowsReceive()).isTrue();
@@ -43,6 +44,10 @@ class MatrixSettingsTest
             assertThat(missingMode.notifyNewMessages()).isFalse();
             Files.writeString(file, "{\"openDefenceMode\":\"UNKNOWN\"}");
             assertThat(MatrixSettings.load(file, mapper).openDefenceMode()).isEqualTo(OpenDefenceMode.OFF);
+            Files.writeString(file, "{\"interfaceMode\":\"TAKX\"}");
+            assertThat(MatrixSettings.load(file, mapper).interfaceMode()).isEqualTo(InterfaceMode.TAKX);
+            Files.writeString(file, "{\"interfaceMode\":\"UNKNOWN\"}");
+            assertThat(MatrixSettings.load(file, mapper).interfaceMode()).isEqualTo(InterfaceMode.ELEMENT);
         }
         catch (Exception e)
         {
@@ -55,8 +60,9 @@ class MatrixSettingsTest
     {
         Path directory = Files.createTempDirectory("matrix-settings-");
         Path file = directory.resolve("matrix").resolve("settings.json");
-        MatrixSettings source = new MatrixSettings(OpenDefenceMode.FULL, false);
+        MatrixSettings source = new MatrixSettings(OpenDefenceMode.FULL, false, InterfaceMode.TAKX);
         MatrixSettings.save(file, mapper, source);
         assertThat(MatrixSettings.load(file, mapper)).isEqualTo(source);
+        assertThat(MatrixSettings.load(file, mapper).interfaceMode()).isEqualTo(InterfaceMode.TAKX);
     }
 }

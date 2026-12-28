@@ -88,6 +88,11 @@ class MatrixPanelTest
                 hiddenOff.set(!panel.locationToggleVisible());
                 panel.onSettings(new MatrixSettings(OpenDefenceMode.SEND_ONLY, true));
                 shownOn.set(panel.locationToggleVisible());
+                MatrixPanel chatOnly = new MatrixPanel(true);
+                assertThat(chatOnly.getMinimumSize().width).isLessThanOrEqualTo(320);
+                chatOnly.onSettings(new MatrixSettings(
+                    OpenDefenceMode.OFF, true,
+                    net.gofferje.takx.matrix.settings.InterfaceMode.TAKX));
             }
             catch (Throwable error)
             {

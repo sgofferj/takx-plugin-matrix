@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -101,7 +102,8 @@ public final class MatrixWorkspaceController implements AutoCloseable
     private final ObjectMapper mapper;
     private final LongConsumer pidRegistrar;
     private final Consumer<String> notifier;
-    private final Listener listener;
+    private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final Set<String> openRoomIds = ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService executor;
     private final ExecutorService avatarExecutor;
     private final ExecutorService mediaExecutor;
@@ -119,7 +121,6 @@ public final class MatrixWorkspaceController implements AutoCloseable
     private volatile SessionStatus status = SessionStatus.unconfigured();
     private volatile SecurityStatus securityStatus;
     private volatile MatrixSettings settings;
-    private volatile String selectedRoomId;
     private volatile String lastPeriodicError;
     private volatile List<LiveLocationShare> lastLiveShares = List.of();
     private volatile OAuthCallbackServer oauthServer;
@@ -152,7 +153,10 @@ public final class MatrixWorkspaceController implements AutoCloseable
         this.version = version;
         this.mapper = mapper;
         this.pidRegistrar = pidRegistrar;
-        this.listener = listener;
+        if (listener != null)
+        {
+            this.listeners.add(listener);
+        }
         this.notifier = notifier;
         this.settings = MatrixSettings.load(settingsFile, mapper);
         this.executor = Executors.newSingleThreadScheduledExecutor(runnable ->
@@ -174,6 +178,27 @@ public final class MatrixWorkspaceController implements AutoCloseable
             return thread;
         });
         loadLocationOptIns();
+    }
+
+    public void addListener(Listener listener)
+    {
+        if (listener != null && !listeners.contains(listener))
+        {
+            listeners.add(listener);
+        }
+    }
+
+    public void removeListener(Listener listener)
+    {
+        if (listener != null)
+        {
+            listeners.remove(listener);
+        }
+    }
+
+    public SessionStatus currentStatus()
+    {
+        return status;
     }
 
     private void loadLocationOptIns()
@@ -301,7 +326,10 @@ public final class MatrixWorkspaceController implements AutoCloseable
                     lastLiveShares = List.of();
                     publishLiveLocations(List.of());
                 }
-                publishLocationRule(selectedRoomId, false);
+                for (String roomId : openRoomIds)
+                {
+                    publishLocationRule(roomId, false);
+                }
             }
             if (!safe.notifyNewMessages())
             {
@@ -315,7 +343,9 @@ public final class MatrixWorkspaceController implements AutoCloseable
 
     public void setOdCompatibility(OpenDefenceMode mode)
     {
-        updateSettings(new MatrixSettings(mode, settings().notifyNewMessages()));
+        MatrixSettings current = settings();
+        updateSettings(new MatrixSettings(
+            mode, current.notifyNewMessages(), current.interfaceMode()));
     }
 
     private void startInternal()
@@ -562,7 +592,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             request("session.logout", mapper.createObjectNode(), NORMAL_TIMEOUT);
             cleanupOAuthState();
             publishOAuthWaiting(false);
-            selectedRoomId = null;
+            openRoomIds.clear();
             avatarCache.clear();
             avatarAttempts.clear();
             thumbnailCache.clear();
@@ -586,7 +616,11 @@ public final class MatrixWorkspaceController implements AutoCloseable
 
     public void openRoom(String roomId)
     {
-        selectedRoomId = roomId;
+        if (roomId == null || roomId.isBlank())
+        {
+            return;
+        }
+        openRoomIds.add(roomId);
         submitUi("Opening room…", () ->
         {
             try
@@ -621,16 +655,31 @@ public final class MatrixWorkspaceController implements AutoCloseable
             }
             catch (IOException | RuntimeException e)
             {
-                selectedRoomId = null;
-                publishRoomClosed();
+                openRoomIds.remove(roomId);
                 throw e;
             }
         });
     }
 
+    public void closeRoom(String roomId)
+    {
+        if (roomId != null)
+        {
+            openRoomIds.remove(roomId);
+        }
+    }
+
     public void loadOlder()
     {
-        String roomId = selectedRoomId;
+        if (openRoomIds.isEmpty())
+        {
+            return;
+        }
+        loadOlder(openRoomIds.iterator().next());
+    }
+
+    public void loadOlder(String roomId)
+    {
         if (roomId == null)
         {
             return;
@@ -648,16 +697,12 @@ public final class MatrixWorkspaceController implements AutoCloseable
 
     public void sendText(String roomId, String text, LocationFix location)
     {
-        if (!Objects.equals(roomId, selectedRoomId))
-        {
-            publishNotice("Open the room again before sending");
-            return;
-        }
-        if (text == null || text.isEmpty())
+        if (roomId == null || text == null || text.isEmpty())
         {
             return;
         }
         if (text.codePointCount(0, text.length()) > MAX_TEXT_CHARS)
+
         {
             publishNotice("Message is too long (maximum " + MAX_TEXT_CHARS + " characters)");
             return;
@@ -739,11 +784,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             ObjectNode params = mapper.createObjectNode();
             params.put("roomId", roomId);
             request("room.declineInvite", params, AUTH_TIMEOUT);
-            if (roomId.equals(selectedRoomId))
-            {
-                selectedRoomId = null;
-                publishRoomClosed();
-            }
+            openRoomIds.remove(roomId);
             publishRooms(readRooms());
             publishNotice("Invitation declined");
             return null;
@@ -842,7 +883,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             params.put("recoveryKey", recoveryKey);
             JsonNode result = request("security.recover", params, SECURITY_TIMEOUT);
             publishSecurity(mapper.treeToValue(result, SecurityStatus.class));
-            reloadSelectedRoom();
+            reloadOpenRooms();
             publishNotice("Encryption secrets restored");
             return null;
         });
@@ -869,9 +910,16 @@ public final class MatrixWorkspaceController implements AutoCloseable
         });
     }
 
-    private void reloadSelectedRoom()
+    private void reloadOpenRooms()
     {
-        String roomId = selectedRoomId;
+        for (String roomId : List.copyOf(openRoomIds))
+        {
+            reloadRoom(roomId);
+        }
+    }
+
+    private void reloadRoom(String roomId)
+    {
         if (roomId == null)
         {
             return;
@@ -880,7 +928,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
         {
             ObjectNode params = mapper.createObjectNode();
             params.put("roomId", roomId);
-            JsonNode result = request("room.open", params, NORMAL_TIMEOUT);
+            JsonNode result = request("room.timeline", params, NORMAL_TIMEOUT);
             publishTimeline(mapper.treeToValue(result, TimelineSnapshot.class));
         }
         catch (IOException | RuntimeException ignored)
@@ -996,10 +1044,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             params.put("cotXml", payload.cotXml());
             request("room.sendMapItem", params, NORMAL_TIMEOUT);
             publishNotice("Map item sent via Matrix");
-            if (roomId.equals(selectedRoomId))
-            {
-                reloadSelectedRoom();
-            }
+            reloadRoom(roomId);
             return null;
         });
     }
@@ -1029,10 +1074,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             request("room.sendAttachment", params, ATTACHMENT_TIMEOUT);
             publishTextQueued();
             publishNotice("Attachment queued");
-            if (roomId.equals(selectedRoomId))
-            {
-                reloadSelectedRoom();
-            }
+            reloadRoom(roomId);
             return null;
         });
     }
@@ -1055,10 +1097,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             params.put("itemId", itemId);
             params.put("key", key);
             request("room.toggleReaction", params, NORMAL_TIMEOUT);
-            if (roomId.equals(selectedRoomId))
-            {
-                reloadSelectedRoom();
-            }
+            reloadRoom(roomId);
             return null;
         });
     }
@@ -1263,9 +1302,9 @@ public final class MatrixWorkspaceController implements AutoCloseable
                 publishStatus(current);
                 if (!current.authenticated())
                 {
-                    if (selectedRoomId != null)
+                    if (!openRoomIds.isEmpty())
                     {
-                        selectedRoomId = null;
+                        openRoomIds.clear();
                         publishRoomClosed();
                     }
                     publishRooms(new RoomList(List.of(), current.connection()));
@@ -1299,13 +1338,19 @@ public final class MatrixWorkspaceController implements AutoCloseable
             {
                 publishSecurity(latestSecurity);
             }
-            String roomId = selectedRoomId;
-            if (roomId != null)
+            for (String roomId : List.copyOf(openRoomIds))
             {
-                ObjectNode params = mapper.createObjectNode();
-                params.put("roomId", roomId);
-                JsonNode timeline = request("room.timeline", params, NORMAL_TIMEOUT);
-                publishTimeline(mapper.treeToValue(timeline, TimelineSnapshot.class));
+                try
+                {
+                    ObjectNode params = mapper.createObjectNode();
+                    params.put("roomId", roomId);
+                    JsonNode timeline = request("room.timeline", params, NORMAL_TIMEOUT);
+                    publishTimeline(mapper.treeToValue(timeline, TimelineSnapshot.class));
+                }
+                catch (IOException | RuntimeException ignored)
+                {
+                    // One unavailable room must not stop refreshes for other open chats.
+                }
             }
             lastPeriodicError = null;
         }
@@ -1466,16 +1511,34 @@ public final class MatrixWorkspaceController implements AutoCloseable
         return message.length() > 300 ? message.substring(0, 300) : message;
     }
 
+    private void forEachListener(java.util.function.Consumer<Listener> action)
+    {
+        onEdt(() ->
+        {
+            for (Listener target : listeners)
+            {
+                try
+                {
+                    action.accept(target);
+                }
+                catch (RuntimeException ignored)
+                {
+                    // One panel failing to render must not block other listeners.
+                }
+            }
+        });
+    }
+
     private void publishStatus(SessionStatus newStatus)
     {
         status = newStatus;
-        onEdt(() -> listener.onStatus(newStatus, null));
+        forEachListener(listener -> listener.onStatus(newStatus, null));
     }
 
     private void publishRooms(RoomList rooms)
     {
         detectNewMessages(rooms == null ? List.of() : rooms.rooms());
-        onEdt(() -> listener.onRooms(rooms, null));
+        forEachListener(listener -> listener.onRooms(rooms, null));
     }
 
     private void detectNewMessages(List<RoomSummary> rooms)
@@ -1517,7 +1580,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             }
             Long previous = notificationBaseline.put(room.roomId(), room.latestTimestampMs());
             if (previous == null || room.latestTimestampMs() <= previous
-                || room.roomId().equals(selectedRoomId))
+                || openRoomIds.contains(room.roomId()))
             {
                 continue;
             }
@@ -1545,69 +1608,82 @@ public final class MatrixWorkspaceController implements AutoCloseable
 
     private void publishSettings(MatrixSettings current)
     {
-        onEdt(() -> listener.onSettings(current == null ? MatrixSettings.DEFAULTS : current));
+        MatrixSettings value = current == null ? MatrixSettings.DEFAULTS : current;
+        forEachListener(listener -> listener.onSettings(value));
     }
 
     private void publishOAuthWaiting(boolean waiting)
     {
-        onEdt(() -> listener.onOAuthWaiting(waiting));
+        forEachListener(listener -> listener.onOAuthWaiting(waiting));
     }
 
     private void publishTimeline(TimelineSnapshot timeline)
     {
-        onEdt(() -> listener.onTimeline(timeline, null));
+        forEachListener(listener -> listener.onTimeline(timeline, null));
     }
 
     private void publishSecurity(SecurityStatus newSecurity)
     {
         securityStatus = newSecurity;
-        onEdt(() -> listener.onSecurity(newSecurity));
+        forEachListener(listener -> listener.onSecurity(newSecurity));
     }
 
     private void publishAvatar(String mxcUrl, Path file)
     {
-        onEdt(() -> listener.onAvatar(mxcUrl, file));
+        forEachListener(listener -> listener.onAvatar(mxcUrl, file));
     }
 
     private void publishLocationRule(String roomId, boolean allowed)
     {
-        onEdt(() -> listener.onLocationRule(roomId, allowed));
+        forEachListener(listener -> listener.onLocationRule(roomId, allowed));
     }
 
     private void publishLiveLocations(List<LiveLocationShare> shares)
     {
-        onEdt(() -> listener.onLiveLocations(shares));
+        forEachListener(listener -> listener.onLiveLocations(shares));
     }
 
     private void publishMediaThumbnail(String roomId, String itemId, Path file)
     {
-        SwingUtilities.invokeLater(() -> listener.onMediaThumbnail(roomId, itemId, file));
+        onEdt(() -> {
+            for (Listener listener : listeners)
+            {
+                try
+                {
+                    listener.onMediaThumbnail(roomId, itemId, file);
+                }
+                catch (RuntimeException ignored)
+                {
+                    // Keep notifying remaining panels.
+                }
+            }
+        });
     }
 
     private void publishRecoveryKey(String recoveryKey)
     {
-        onEdt(() -> listener.onRecoveryKey(recoveryKey));
+        forEachListener(listener -> listener.onRecoveryKey(recoveryKey));
     }
 
     private void publishRoomClosed()
     {
-        onEdt(listener::onRoomClosed);
+        forEachListener(Listener::onRoomClosed);
     }
 
     private void publishTextQueued()
     {
-        onEdt(listener::onTextQueued);
+        forEachListener(Listener::onTextQueued);
     }
 
     private void publishNotice(String message)
     {
         noticeSerial.incrementAndGet();
-        onEdt(() -> listener.onNotice(message));
+        forEachListener(listener -> listener.onNotice(message));
     }
 
     private void publishBusy(boolean busy, String message)
     {
-        onEdt(() -> listener.onBusy(busy));
+        forEachListener(listener -> listener.onBusy(busy));
         if (busy && message != null && !message.isBlank())
         {
             publishNotice(message);

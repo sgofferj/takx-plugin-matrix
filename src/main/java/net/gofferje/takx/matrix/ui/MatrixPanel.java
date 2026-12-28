@@ -11,6 +11,7 @@ import net.gofferje.takx.matrix.model.SecurityStatus;
 import net.gofferje.takx.matrix.model.SessionStatus;
 import net.gofferje.takx.matrix.model.TimelineEntry;
 import net.gofferje.takx.matrix.model.TimelineSnapshot;
+import net.gofferje.takx.matrix.settings.InterfaceMode;
 import net.gofferje.takx.matrix.settings.MatrixSettings;
 import net.gofferje.takx.matrix.settings.OpenDefenceMode;
 
@@ -58,6 +59,8 @@ import java.awt.Insets;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
@@ -157,8 +160,14 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private final JLabel loginNotice = new JLabel(" ");
     private final JLabel lockedNotice = new JLabel(" ");
     private final JLabel workspaceNotice = new JLabel(" ");
+    private final boolean chatOnly;
+    private JLabel emptyTitleLabel;
+    private JLabel emptySubtitleLabel;
 
     private MatrixWorkspaceController controller;
+    private Consumer<RoomSummary> openChatWindowHandler;
+    private Runnable closeChatWindowsHandler;
+    private Runnable closeSelfHandler;
     private BiConsumer<String, TimelineEntry> mapImportHandler;
     private Consumer<List<LiveLocationShare>> liveLocationsHandler;
     private Consumer<LocationFix> locationActionHandler;
@@ -190,7 +199,13 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
 
     public MatrixPanel()
     {
+        this(false);
+    }
+
+    public MatrixPanel(boolean chatOnly)
+    {
         super();
+        this.chatOnly = chatOnly;
         setLayout(cards);
         setBackground(palette.window);
         setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
@@ -205,10 +220,26 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         add(lockedCard, CARD_LOCKED);
         add(workspaceCard, CARD_WORKSPACE);
         showCard(CARD_STARTUP);
-        setPreferredSize(new Dimension(760, 560));
-        setMinimumSize(new Dimension(300, 260));
+        setPreferredSize(new Dimension(chatOnly ? 520 : 760, 560));
+        setMinimumSize(new Dimension(chatOnly ? 280 : 300, 260));
         updateLocationVisibility();
+        updateEmptyStateText();
         refreshComposerState();
+    }
+
+    public void setOpenChatWindowHandler(Consumer<RoomSummary> handler)
+    {
+        openChatWindowHandler = handler;
+    }
+
+    public void setCloseChatWindowsHandler(Runnable handler)
+    {
+        closeChatWindowsHandler = handler;
+    }
+
+    public void setCloseSelfHandler(Runnable handler)
+    {
+        closeSelfHandler = handler;
     }
 
     @Override
@@ -224,11 +255,17 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
 
     public void setController(MatrixWorkspaceController controller)
     {
+        if (this.controller != null)
+        {
+            this.controller.removeListener(this);
+        }
         this.controller = controller;
         if (controller != null)
         {
+            controller.addListener(this);
             settings = controller.settings();
             updateLocationVisibility();
+            updateEmptyStateText();
         }
     }
 
@@ -577,7 +614,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private void buildWorkspaceCard()
     {
         workspaceCard.setBackground(palette.window);
-        workspaceCard.add(buildSidebar(), BorderLayout.WEST);
+        if (!chatOnly)
+        {
+            workspaceCard.add(buildSidebar(), BorderLayout.WEST);
+        }
         workspaceCard.add(buildMainArea(), BorderLayout.CENTER);
         workspaceNotice.setForeground(palette.muted);
         workspaceNotice.setBorder(BorderFactory.createEmptyBorder(4, 14, 6, 14));
@@ -677,6 +717,23 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
                 }
             }
         });
+        roomList.addMouseListener(new MouseAdapter()
+        {
+            @Override
+            public void mouseClicked(MouseEvent event)
+            {
+                if (isTakxMode() && !chatOnly && event.getButton() == MouseEvent.BUTTON1)
+                {
+                    int index = roomList.locationToIndex(event.getPoint());
+                    if (index >= 0 && roomList.getCellBounds(index, index) != null
+                        && roomList.getCellBounds(index, index).contains(event.getPoint()))
+                    {
+                        RoomSummary room = roomModel.getElementAt(index);
+                        openRoom(room);
+                    }
+                }
+            }
+        });
         JScrollPane roomScroll = new JScrollPane(roomList);
         roomScroll.setBorder(BorderFactory.createEmptyBorder());
         roomScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
@@ -725,16 +782,16 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         JPanel text = new JPanel();
         text.setOpaque(false);
         text.setLayout(new BoxLayout(text, BoxLayout.Y_AXIS));
-        JLabel title = new JLabel("Select a conversation");
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 22f));
-        title.setForeground(palette.text);
-        title.setAlignmentX(CENTER_ALIGNMENT);
-        JLabel subtitle = new JLabel("Choose a room on the left to read and send messages.");
-        subtitle.setForeground(palette.muted);
-        subtitle.setAlignmentX(CENTER_ALIGNMENT);
-        text.add(title);
+        emptyTitleLabel = new JLabel("Select a conversation");
+        emptyTitleLabel.setFont(emptyTitleLabel.getFont().deriveFont(Font.BOLD, 22f));
+        emptyTitleLabel.setForeground(palette.text);
+        emptyTitleLabel.setAlignmentX(CENTER_ALIGNMENT);
+        emptySubtitleLabel = new JLabel("Choose a room on the left to read and send messages.");
+        emptySubtitleLabel.setForeground(palette.muted);
+        emptySubtitleLabel.setAlignmentX(CENTER_ALIGNMENT);
+        text.add(emptyTitleLabel);
         text.add(Box.createVerticalStrut(6));
-        text.add(subtitle);
+        text.add(emptySubtitleLabel);
         empty.add(text);
         return empty;
     }
@@ -787,9 +844,9 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         });
         olderButton.addActionListener(event ->
         {
-            if (controller != null)
+            if (controller != null && selectedRoomId != null)
             {
-                controller.loadOlder();
+                controller.loadOlder(selectedRoomId);
             }
         });
         refreshButton.addActionListener(event ->
@@ -1069,12 +1126,56 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         }
     }
 
-    private void openRoom(RoomSummary room)
+    private boolean isTakxMode()
     {
-        if (controller == null)
+        return settings != null && settings.interfaceMode() == InterfaceMode.TAKX;
+    }
+
+    private void updateEmptyStateText()
+    {
+        if (emptyTitleLabel == null || emptySubtitleLabel == null)
         {
             return;
         }
+        if (isTakxMode())
+        {
+            emptyTitleLabel.setText("Open a chat window");
+            emptySubtitleLabel.setText("Select a room to open it in its own window. Multiple chats can stay open.");
+        }
+        else
+        {
+            emptyTitleLabel.setText("Select a conversation");
+            emptySubtitleLabel.setText("Choose a room on the left to read and send messages.");
+        }
+    }
+
+    private void openRoom(RoomSummary room)
+    {
+        if (controller == null || room == null)
+        {
+            return;
+        }
+        if (!chatOnly && isTakxMode())
+        {
+            if (openChatWindowHandler != null)
+            {
+                openChatWindowHandler.accept(room);
+            }
+            return;
+        }
+        showRoomInPanel(room);
+    }
+
+    public void showRoom(RoomSummary room)
+    {
+        if (controller != null && room != null)
+        {
+            showRoomInPanel(room);
+        }
+    }
+
+    private void showRoomInPanel(RoomSummary room)
+    {
         selectedRoom = room;
         selectedRoomId = room.roomId();
         selectedRoomLocationAllowed = false;
@@ -1406,6 +1507,13 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             updateAccountAvatar();
             showCard(CARD_WORKSPACE);
         }
+        else if (chatOnly)
+        {
+            if (closeSelfHandler != null)
+            {
+                closeSelfHandler.run();
+            }
+        }
         else if (status != null && status.locked())
         {
             lockedAccount.setText(status.userId() + "  ·  " + status.homeserver());
@@ -1413,6 +1521,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         }
         else
         {
+            if (closeChatWindowsHandler != null)
+            {
+                closeChatWindowsHandler.run();
+            }
             clearWorkspace();
             showCard(CARD_LOGIN);
         }
@@ -1660,6 +1772,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         composer.setText("");
         setComposerEnabled(false);
         mainCards.show(mainPanel, MAIN_EMPTY);
+        if (chatOnly && closeSelfHandler != null)
+        {
+            closeSelfHandler.run();
+        }
     }
 
     private void clearWorkspace()
@@ -1710,8 +1826,38 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     @Override
     public void onSettings(MatrixSettings updated)
     {
+        MatrixSettings previous = settings;
         settings = updated == null ? MatrixSettings.DEFAULTS : updated;
+        if (!chatOnly && previous != null
+            && previous.interfaceMode() != settings.interfaceMode())
+        {
+            if (settings.interfaceMode() == InterfaceMode.ELEMENT)
+            {
+                if (closeChatWindowsHandler != null)
+                {
+                    closeChatWindowsHandler.run();
+                }
+            }
+            else if (selectedRoomId != null)
+            {
+                if (closeChatWindowsHandler != null)
+                {
+                    closeChatWindowsHandler.run();
+                }
+                onRoomClosed();
+            }
+            updatingRoomList = true;
+            try
+            {
+                roomList.clearSelection();
+            }
+            finally
+            {
+                updatingRoomList = false;
+            }
+        }
         updateLocationVisibility();
+        updateEmptyStateText();
         if (lastTimeline != null && selectedRoomId != null
             && selectedRoomId.equals(lastTimeline.roomId()))
         {

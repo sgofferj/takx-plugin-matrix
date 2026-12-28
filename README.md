@@ -27,9 +27,10 @@ basics are implemented; this is not yet a complete Matrix client.
 - Joined/invited room listing with encryption, direct-room, invite, unread, activity-time and
   sidebar search indicators; join by room ID/alias, accept or decline invitations, and create/reuse
   encrypted direct messages
-- Settings dialog with an **OpenDefence Matrix compatibility** selector (Off by default, Receive
-  only, Send only, Send and receive) and an optional TAKX notification for new messages in other
-  rooms
+- Settings dialog with **Interface mode** (Element: combined room list + chat workspace; TAKX:
+  room list panel plus separate modeless chat windows, multiple chats open at once), an
+  **OpenDefence Matrix compatibility** selector (Off by default, Receive only, Send only, Send and
+  receive), and an optional TAKX notification for new messages in other rooms
 - Matrix room and account avatars fetched through the sidecar as bounded, safely re-encoded 96×96
   PNG thumbnails and cached locally; initials avatars are the fallback
 - Cached/live room timelines rendered as message bubbles with day separators, sender grouping and

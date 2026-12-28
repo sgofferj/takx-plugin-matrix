@@ -33,6 +33,7 @@ import jakarta.inject.Inject;
 import net.gofferje.takx.matrix.model.LiveLocationShare;
 import net.gofferje.takx.matrix.model.LocationFix;
 import net.gofferje.takx.matrix.model.MapSharePayload;
+import net.gofferje.takx.matrix.model.RoomSummary;
 import net.gofferje.takx.matrix.model.TimelineEntry;
 import net.gofferje.takx.matrix.share.LiveLocationMarkerService;
 import net.gofferje.takx.matrix.share.LiveLocationsPolicy;
@@ -43,8 +44,14 @@ import net.gofferje.takx.matrix.ui.MatrixPanel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.swing.JDialog;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
+import java.awt.Dialog;
+import java.awt.Dimension;
+import java.awt.Window;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
@@ -52,7 +59,9 @@ import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** TAKX entry point for the dedicated Matrix workspace. */
 @AppPlugin(
@@ -86,6 +95,11 @@ public class MatrixAppPlugin extends AAppPlugin
     private volatile MatrixMapShareMenu mapShareMenu;
     private volatile MapCotImportService mapCotImportService;
     private volatile LiveLocationMarkerService liveLocationMarkerService;
+    private final Map<String, ChatWindow> chatWindows = new ConcurrentHashMap<>();
+
+    private record ChatWindow(RoomSummary room, JDialog dialog, MatrixPanel panel)
+    {
+    }
 
     @Inject
     private IContextMenuManager contextMenuManager;
@@ -399,6 +413,8 @@ public class MatrixAppPlugin extends AAppPlugin
             TakServerDefaults.connectDefault(domain),
             TakServerDefaults.oauthDefault(domain));
         newPanel.setServerDiscoveryAction(() -> startServerDiscovery(newPanel));
+        newPanel.setOpenChatWindowHandler(this::openChatWindow);
+        newPanel.setCloseChatWindowsHandler(this::closeAllChatWindows);
         newPanel.setMapImportHandler(this::requestImportMapItem);
         newPanel.setLocationProvider(this::currentUserLocation);
         newPanel.setLocationActionHandler(this::showLocationOnMap);
@@ -455,6 +471,83 @@ public class MatrixAppPlugin extends AAppPlugin
             throw new IOException("Could not create Matrix data directory");
         }
         return root.toPath();
+    }
+
+    private void openChatWindow(RoomSummary room)
+    {
+        if (!SwingUtilities.isEventDispatchThread())
+        {
+            SwingUtilities.invokeLater(() -> openChatWindow(room));
+            return;
+        }
+        MatrixWorkspaceController currentController = controller;
+        if (room == null || currentController == null || room.roomId() == null)
+        {
+            return;
+        }
+        ChatWindow existing = chatWindows.get(room.roomId());
+        if (existing != null)
+        {
+            existing.dialog().toFront();
+            existing.dialog().requestFocus();
+            return;
+        }
+        Window owner = panel == null ? null : SwingUtilities.getWindowAncestor(panel);
+        JDialog dialog = new JDialog(
+            owner, "Matrix — " + (room.name() == null ? room.roomId() : room.name()),
+            Dialog.ModalityType.MODELESS);
+        MatrixPanel chatPanel = new MatrixPanel(true);
+        chatPanel.setController(currentController);
+        ChatWindow[] holder = new ChatWindow[1];
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        dialog.setContentPane(chatPanel);
+        dialog.setMinimumSize(new Dimension(340, 320));
+        dialog.setSize(560, 640);
+        ChatWindow window = new ChatWindow(room, dialog, chatPanel);
+        holder[0] = window;
+        chatWindows.put(room.roomId(), window);
+        chatPanel.setCloseSelfHandler(dialog::dispose);
+        dialog.addWindowListener(new WindowAdapter()
+        {
+            @Override
+            public void windowClosed(WindowEvent event)
+            {
+                ChatWindow closed = holder[0];
+                currentController.removeListener(chatPanel);
+                currentController.closeRoom(room.roomId());
+                if (closed != null)
+                {
+                    chatWindows.remove(room.roomId(), closed);
+                }
+            }
+        });
+        chatPanel.onSettings(currentController.settings());
+        chatPanel.onStatus(currentController.currentStatus(), null);
+        chatPanel.showRoom(room);
+        dialog.setLocationRelativeTo(owner);
+        int offset = (chatWindows.size() % 6) * 26;
+        dialog.setLocation(dialog.getX() + offset, dialog.getY() + offset);
+        dialog.setVisible(true);
+    }
+
+    private void closeAllChatWindows()
+    {
+        Runnable task = () ->
+        {
+            for (ChatWindow window : List.copyOf(chatWindows.values()))
+            {
+                window.dialog().dispose();
+            }
+            chatWindows.clear();
+        };
+        if (SwingUtilities.isEventDispatchThread())
+        {
+            task.run();
+        }
+        else
+        {
+            SwingUtilities.invokeLater(task);
+        }
     }
 
     private void startServerDiscovery(MatrixPanel target)
@@ -539,6 +632,7 @@ public class MatrixAppPlugin extends AAppPlugin
         {
             currentImport.close();
         }
+        closeAllChatWindows();
         LiveLocationMarkerService currentLive = liveLocationMarkerService;
         liveLocationMarkerService = null;
         if (currentLive != null)

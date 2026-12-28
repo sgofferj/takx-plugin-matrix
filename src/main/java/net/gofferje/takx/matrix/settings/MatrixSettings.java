@@ -10,13 +10,23 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 /** Non-secret user preferences stored in the private Matrix data directory. */
-public record MatrixSettings(OpenDefenceMode openDefenceMode, boolean notifyNewMessages)
+public record MatrixSettings(
+    OpenDefenceMode openDefenceMode,
+    boolean notifyNewMessages,
+    InterfaceMode interfaceMode)
 {
-    public static final MatrixSettings DEFAULTS = new MatrixSettings(OpenDefenceMode.OFF, true);
+    public static final MatrixSettings DEFAULTS = new MatrixSettings(
+        OpenDefenceMode.OFF, true, InterfaceMode.ELEMENT);
+
+    public MatrixSettings(OpenDefenceMode openDefenceMode, boolean notifyNewMessages)
+    {
+        this(openDefenceMode, notifyNewMessages, InterfaceMode.ELEMENT);
+    }
 
     public MatrixSettings
     {
         openDefenceMode = openDefenceMode == null ? OpenDefenceMode.OFF : openDefenceMode;
+        interfaceMode = interfaceMode == null ? InterfaceMode.ELEMENT : interfaceMode;
     }
 
     public static MatrixSettings load(Path file, ObjectMapper mapper)
@@ -30,7 +40,9 @@ public record MatrixSettings(OpenDefenceMode openDefenceMode, boolean notifyNewM
             JsonNode root = mapper.readTree(file.toFile());
             OpenDefenceMode mode = OpenDefenceMode.parse(root.path("openDefenceMode").asText("OFF"));
             boolean notify = root.path("notifyNewMessages").asBoolean(true);
-            return new MatrixSettings(mode, notify);
+            InterfaceMode interfaceMode = InterfaceMode.parse(
+                root.path("interfaceMode").asText("ELEMENT"));
+            return new MatrixSettings(mode, notify, interfaceMode);
         }
         catch (IOException | RuntimeException ignored)
         {
@@ -44,6 +56,7 @@ public record MatrixSettings(OpenDefenceMode openDefenceMode, boolean notifyNewM
         ObjectNode root = mapper.createObjectNode();
         root.put("openDefenceMode", safe.openDefenceMode().name());
         root.put("notifyNewMessages", safe.notifyNewMessages());
+        root.put("interfaceMode", safe.interfaceMode().name());
         Path parent = file.toAbsolutePath().getParent();
         if (parent != null)
         {

@@ -78,6 +78,7 @@ const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_MEDIA_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_FILENAME_CHARS: usize = 255;
 const MAX_COT_BYTES: usize = 16 * 1024;
+const MAX_OPEN_TIMELINES: usize = 8;
 const PREVIEW_MAX_DIMENSION: u32 = 360;
 const THUMBNAIL_MAX_DIMENSION: u32 = 320;
 
@@ -120,7 +121,7 @@ struct ActiveSession {
     metadata: AccountMetadata,
     connection: Arc<AtomicU8>,
     tasks: Vec<JoinHandle<()>>,
-    open_timeline: Option<OpenTimeline>,
+    open_timelines: HashMap<String, OpenTimeline>,
     incoming_verifications: Arc<std::sync::Mutex<Vec<IncomingVerification>>>,
     verification: Option<ActiveVerification>,
     account_avatar_url: Option<String>,
@@ -769,7 +770,13 @@ impl AppState {
         let active = inner.active_mut()?;
         let opened = build_timeline(&active.client, &params.room_id).await?;
         let snapshot = snapshot_from_timeline(&opened, active.client.user_id()).await?;
-        active.open_timeline = Some(opened);
+        if !active.open_timelines.contains_key(&params.room_id)
+            && active.open_timelines.len() >= MAX_OPEN_TIMELINES
+            && let Some(oldest) = active.open_timelines.keys().next().cloned()
+        {
+            active.open_timelines.remove(&oldest);
+        }
+        active.open_timelines.insert(params.room_id.clone(), opened);
         serde_json::to_value(snapshot).map_err(json_error)
     }
 
@@ -777,13 +784,9 @@ impl AppState {
         validate_room_id(&params.room_id)?;
         let inner = self.inner.lock().await;
         let active = inner.active()?;
-        let open = active
-            .open_timeline
-            .as_ref()
-            .filter(|timeline| timeline.room_id == params.room_id)
-            .ok_or_else(|| {
-                AppError::Room("Open the room before reading its timeline".to_owned())
-            })?;
+        let open = active.open_timelines.get(&params.room_id).ok_or_else(|| {
+            AppError::Room("Open the room before reading its timeline".to_owned())
+        })?;
         let snapshot = snapshot_from_timeline(open, active.client.user_id()).await?;
         serde_json::to_value(snapshot).map_err(json_error)
     }
@@ -793,17 +796,13 @@ impl AppState {
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
         let own_user_id = active.client.user_id().map(ToOwned::to_owned);
-        if active
-            .open_timeline
-            .as_ref()
-            .is_none_or(|timeline| timeline.room_id != params.room_id)
-        {
-            return Err(AppError::Room(
-                "Open the room before loading older messages".to_owned(),
-            ));
-        }
         let count = params.count.unwrap_or(PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
-        let open = active.open_timeline.as_mut().expect("checked above");
+        let open = active
+            .open_timelines
+            .get_mut(&params.room_id)
+            .ok_or_else(|| {
+                AppError::Room("Open the room before loading older messages".to_owned())
+            })?;
         let reached_start = open
             .timeline
             .paginate_backwards(count)
@@ -866,15 +865,14 @@ impl AppState {
                     .insert(params.room_id.clone(), (latitude, longitude, now));
             }
         }
-        if active
-            .open_timeline
-            .as_ref()
-            .is_none_or(|timeline| timeline.room_id != params.room_id)
-        {
+        if !active.open_timelines.contains_key(&params.room_id) {
             let opened = build_timeline(&active.client, &params.room_id).await?;
-            active.open_timeline = Some(opened);
+            active.open_timelines.insert(params.room_id.clone(), opened);
         }
-        let open = active.open_timeline.as_ref().expect("opened above");
+        let open = active
+            .open_timelines
+            .get(&params.room_id)
+            .expect("opened above");
         let content =
             AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent::text_plain(text));
         open.timeline
@@ -1039,9 +1037,8 @@ impl AppState {
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
         let open = active
-            .open_timeline
-            .as_mut()
-            .filter(|timeline| timeline.room_id == params.room_id)
+            .open_timelines
+            .get_mut(&params.room_id)
             .ok_or_else(|| AppError::Room("Open the room before reacting".to_owned()))?;
         let target = {
             let items = open.timeline.items().await;
@@ -1066,9 +1063,8 @@ impl AppState {
             let inner = self.inner.lock().await;
             let active = inner.active()?;
             let open = active
-                .open_timeline
-                .as_ref()
-                .filter(|timeline| timeline.room_id == params.room_id)
+                .open_timelines
+                .get(&params.room_id)
                 .ok_or_else(|| AppError::Room("Open the room before loading media".to_owned()))?;
             let descriptor = find_media_descriptor(&open.timeline, &params.item_id).await?;
             if descriptor
@@ -1114,13 +1110,9 @@ impl AppState {
         let (client, descriptor, downloads_dir, key) = {
             let inner = self.inner.lock().await;
             let active = inner.active()?;
-            let open = active
-                .open_timeline
-                .as_ref()
-                .filter(|timeline| timeline.room_id == params.room_id)
-                .ok_or_else(|| {
-                    AppError::Room("Open the room before downloading media".to_owned())
-                })?;
+            let open = active.open_timelines.get(&params.room_id).ok_or_else(|| {
+                AppError::Room("Open the room before downloading media".to_owned())
+            })?;
             let descriptor = find_media_descriptor(&open.timeline, &params.item_id).await?;
             if descriptor
                 .size
@@ -1157,9 +1149,8 @@ impl AppState {
         let inner = self.inner.lock().await;
         let active = inner.active()?;
         let open = active
-            .open_timeline
-            .as_ref()
-            .filter(|timeline| timeline.room_id == params.room_id)
+            .open_timelines
+            .get(&params.room_id)
             .ok_or_else(|| AppError::Room("Open the room before loading a map item".to_owned()))?;
         let items = open.timeline.items().await;
         for item in items.iter() {
@@ -1268,9 +1259,8 @@ impl AppState {
         let inner = self.inner.lock().await;
         let active = inner.active()?;
         let open = active
-            .open_timeline
-            .as_ref()
-            .filter(|timeline| timeline.room_id == params.room_id)
+            .open_timelines
+            .get(&params.room_id)
             .ok_or_else(|| AppError::Room("Open the room before marking it read".to_owned()))?;
         open.timeline
             .mark_as_read(ReceiptType::Read)
@@ -1756,7 +1746,7 @@ impl Inner {
             metadata,
             connection,
             tasks,
-            open_timeline: None,
+            open_timelines: HashMap::new(),
             incoming_verifications,
             verification: None,
             account_avatar_url: None,
@@ -1772,7 +1762,7 @@ impl ActiveSession {
         for task in self.tasks.drain(..) {
             task.abort();
         }
-        self.open_timeline = None;
+        self.open_timelines.clear();
     }
 }
 

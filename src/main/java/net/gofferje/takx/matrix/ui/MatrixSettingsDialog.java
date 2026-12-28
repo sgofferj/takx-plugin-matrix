@@ -1,5 +1,6 @@
 package net.gofferje.takx.matrix.ui;
 
+import net.gofferje.takx.matrix.settings.InterfaceMode;
 import net.gofferje.takx.matrix.settings.MatrixSettings;
 import net.gofferje.takx.matrix.settings.OpenDefenceMode;
 
@@ -23,6 +24,7 @@ import java.util.function.Consumer;
 /** Modal settings dialog for Matrix workspace preferences. */
 public final class MatrixSettingsDialog extends JDialog
 {
+    private final JComboBox<InterfaceMode> interfaceMode;
     private final JComboBox<OpenDefenceMode> odMode;
     private final JCheckBox notifications;
 
@@ -35,7 +37,7 @@ public final class MatrixSettingsDialog extends JDialog
         super(owner, "Matrix Settings", ModalityType.APPLICATION_MODAL);
         MatrixSettings safe = current == null ? MatrixSettings.DEFAULTS : current;
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
-        setMinimumSize(new Dimension(500, 320));
+        setMinimumSize(new Dimension(500, 400));
 
         JPanel content = new JPanel(new BorderLayout(0, 12));
         content.setBackground(palette.window);
@@ -50,6 +52,28 @@ public final class MatrixSettingsDialog extends JDialog
         JPanel form = new JPanel();
         form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
         form.setOpaque(false);
+
+        JLabel interfaceLabel = new JLabel("Interface mode");
+        interfaceLabel.setForeground(palette.text);
+        interfaceLabel.setFont(interfaceLabel.getFont().deriveFont(Font.BOLD, 13f));
+        interfaceLabel.setAlignmentX(LEFT_ALIGNMENT);
+        form.add(interfaceLabel);
+        form.add(Box.createVerticalStrut(4));
+        interfaceMode = new JComboBox<>(new DefaultComboBoxModel<>(InterfaceMode.values()));
+        interfaceMode.setSelectedItem(safe.interfaceMode());
+        interfaceMode.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
+        interfaceMode.setAlignmentX(LEFT_ALIGNMENT);
+        form.add(interfaceMode);
+        form.add(Box.createVerticalStrut(6));
+        JLabel interfaceNote = new JLabel(
+            "<html><b>Element</b> uses one combined room-list and chat workspace. "
+                + "<b>TAKX</b> keeps the room list in one panel and opens each chat in its own "
+                + "window so several chats can stay open at once.</html>");
+        interfaceNote.setForeground(palette.muted);
+        interfaceNote.setFont(interfaceNote.getFont().deriveFont(11f));
+        interfaceNote.setAlignmentX(LEFT_ALIGNMENT);
+        form.add(interfaceNote);
+        form.add(Box.createVerticalStrut(18));
 
         JLabel odLabel = new JLabel("OpenDefence Matrix compatibility");
         odLabel.setForeground(palette.text);
@@ -95,9 +119,11 @@ public final class MatrixSettingsDialog extends JDialog
         save.addActionListener(event ->
         {
             OpenDefenceMode selected = (OpenDefenceMode) odMode.getSelectedItem();
+            InterfaceMode selectedInterface = (InterfaceMode) interfaceMode.getSelectedItem();
             MatrixSettings updated = new MatrixSettings(
                 selected == null ? OpenDefenceMode.OFF : selected,
-                notifications.isSelected());
+                notifications.isSelected(),
+                selectedInterface == null ? InterfaceMode.ELEMENT : selectedInterface);
             dispose();
             if (onSave != null)
             {
