@@ -104,12 +104,12 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private final JPanel lockedCard = new JPanel(new GridBagLayout());
     private final JPanel workspaceCard = new JPanel(new BorderLayout());
 
-    private final JTextField passwordServer = new JTextField(28);
-    private final JTextField passwordUsername = new JTextField(28);
-    private final JPasswordField passwordField = new JPasswordField(28);
+    private final JTextField passwordServer = new JTextField(18);
+    private final JTextField passwordUsername = new JTextField(18);
+    private final JPasswordField passwordField = new JPasswordField(18);
     private final JButton passwordSignIn = new JButton("Sign in");
 
-    private final JTextField oauthServer = new JTextField(28);
+    private final JTextField oauthServer = new JTextField(18);
     private final JButton oauthSignIn = new JButton("Sign in with browser");
     private final JButton oauthCancel = new JButton("Cancel sign-in");
 
@@ -271,7 +271,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         card.setBorder(BorderFactory.createCompoundBorder(
             BorderFactory.createLineBorder(palette.border),
             BorderFactory.createEmptyBorder(24, 24, 20, 24)));
-        card.setPreferredSize(new Dimension(450, 470));
+        card.setPreferredSize(new Dimension(390, 450));
 
         JPanel heading = new JPanel();
         heading.setOpaque(false);
@@ -331,8 +331,8 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         oauthServer.setToolTipText(
             "Matrix server name, homeserver URL, or MAS address such as mas.example.org");
         JLabel hint = new JLabel(
-            "<html>Opens your Matrix authentication provider in the system web browser. "
-                + "No password is entered in TAKX.</html>");
+            "<html><body style='width: 220px'>Opens your Matrix authentication provider in the "
+                + "system web browser. No password is entered in TAKX.</body></html>");
         hint.setForeground(palette.muted);
         hint.setFont(hint.getFont().deriveFont(11f));
         GridBagConstraints hintConstraints = new GridBagConstraints();

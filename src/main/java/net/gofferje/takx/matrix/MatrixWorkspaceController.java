@@ -18,9 +18,7 @@ import net.gofferje.takx.matrix.sidecar.NativeSidecar;
 import net.gofferje.takx.matrix.sidecar.SidecarProcess;
 
 import javax.swing.SwingUtilities;
-import java.awt.Desktop;
 import java.io.IOException;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -437,31 +435,17 @@ public final class MatrixWorkspaceController implements AutoCloseable
 
     private void openBrowser(String url, String flowId)
     {
-        SwingUtilities.invokeLater(() ->
+        try
         {
-            try
+            BrowserLauncher.openUrl(url);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            if (!closed.get() && flowId.equals(oauthFlowId))
             {
-                if (!Desktop.isDesktopSupported()
-                    || !Desktop.getDesktop().isSupported(Desktop.Action.BROWSE))
-                {
-                    throw new IOException("System web browser is unavailable");
-                }
-                Desktop.getDesktop().browse(URI.create(url));
+                cancelOAuthInternal("Could not open browser: " + safeMessage(e), true);
             }
-            catch (IOException | RuntimeException e)
-            {
-                if (!closed.get())
-                {
-                    executor.execute(() ->
-                    {
-                        if (flowId.equals(oauthFlowId))
-                        {
-                            cancelOAuthInternal("Could not open browser: " + safeMessage(e), true);
-                        }
-                    });
-                }
-            }
-        });
+        }
     }
 
     private void onOAuthCallback(String callbackUrl)
@@ -1145,23 +1129,15 @@ public final class MatrixWorkspaceController implements AutoCloseable
                 throw new IOException("Invalid attachment filename");
             }
             Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
-            onEdt(() ->
+            try
             {
-                try
-                {
-                    if (!Desktop.isDesktopSupported()
-                        || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN))
-                    {
-                        throw new IOException("System file viewer is unavailable");
-                    }
-                    Desktop.getDesktop().open(target.toFile());
-                    publishNotice("Opened attachment");
-                }
-                catch (IOException | RuntimeException e)
-                {
-                    publishNotice("Could not open attachment: " + safeMessage(e));
-                }
-            });
+                BrowserLauncher.openFile(target);
+                publishNotice("Opened attachment");
+            }
+            catch (IOException | RuntimeException e)
+            {
+                publishNotice("Could not open attachment: " + safeMessage(e));
+            }
             return null;
         });
     }
