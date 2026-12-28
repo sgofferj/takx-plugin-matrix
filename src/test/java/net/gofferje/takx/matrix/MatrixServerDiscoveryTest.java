@@ -68,6 +68,25 @@ class MatrixServerDiscoveryTest
     }
 
     @Test
+    void readsTuwunelStyleOauthIssuerFromBuiltInMetadata()
+    {
+        Map<String, String> responses = Map.of(
+            "https://matrix.meritak.fi/.well-known/matrix/client",
+            "{\"m.homeserver\":{\"base_url\":\"https://matrix.meritak.fi/\"}}",
+            "https://matrix.meritak.fi/_matrix/client/unstable/org.matrix.msc2965/auth_metadata",
+            "{\"issuer\":\"https://matrix.meritak.fi/\","
+                + "\"authorization_endpoint\":\"https://matrix.meritak.fi/_tuwunel/oidc/authorize\","
+                + "\"token_endpoint\":\"https://matrix.meritak.fi/_tuwunel/oidc/token\","
+                + "\"registration_endpoint\":\"https://matrix.meritak.fi/_tuwunel/oidc/registration\"}");
+        List<DiscoveredServer> servers = MatrixServerDiscovery.discover(
+            List.of("meritak.fi"), mapper, responses::get);
+        assertThat(servers).hasSize(1);
+        assertThat(servers.get(0).homeserverUrl()).isEqualTo("https://matrix.meritak.fi/");
+        assertThat(servers.get(0).oauthIssuer()).isEqualTo("https://matrix.meritak.fi/");
+        assertThat(servers.get(0).oauthDefault()).isEqualTo("https://matrix.meritak.fi/");
+    }
+
+    @Test
     void discoversServiceSubdomainsAndParentDeploymentDomains()
     {
         Map<String, String> responses = Map.of(

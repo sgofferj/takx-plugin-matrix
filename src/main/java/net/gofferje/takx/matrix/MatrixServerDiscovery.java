@@ -269,22 +269,43 @@ public final class MatrixServerDiscovery
     private static String probeAuthMetadata(String homeserver, ObjectMapper mapper, Fetcher fetcher)
     {
         String base = homeserver.endsWith("/") ? homeserver : homeserver + "/";
-        String body = fetcher.fetch(base + "_matrix/client/v1/auth_metadata");
-        if (body == null || body.isBlank() || body.length() > MAX_RESPONSE_CHARS)
+        List<String> urls = List.of(
+            base + "_matrix/client/v1/auth_metadata",
+            base + "_matrix/client/unstable/org.matrix.msc2965/auth_metadata",
+            base + "_matrix/client/unstable/org.matrix.msc2965/auth_issuer",
+            base + ".well-known/openid-configuration");
+        Map<String, String> responses = fetcher.fetchAll(urls);
+        for (String url : urls)
         {
-            return null;
-        }
-        try
-        {
-            JsonNode root = mapper.readTree(body);
-            if (root.has("authorization_endpoint") || root.has("token_endpoint"))
+            String body = responses.get(url);
+            if (body == null || body.isBlank() || body.length() > MAX_RESPONSE_CHARS)
             {
-                return extractIssuer(root);
+                continue;
             }
-        }
-        catch (IOException | RuntimeException ignored)
-        {
-            // Invalid metadata is ignored.
+            try
+            {
+                JsonNode root = mapper.readTree(body);
+                if (root.has("authorization_endpoint") || root.has("token_endpoint"))
+                {
+                    String issuer = extractIssuer(root);
+                    if (issuer != null)
+                    {
+                        return issuer;
+                    }
+                }
+                else if (url.endsWith("/auth_issuer"))
+                {
+                    String issuer = validateHttpsUrl(root.path("issuer").asText(""));
+                    if (issuer != null)
+                    {
+                        return issuer;
+                    }
+                }
+            }
+            catch (IOException | RuntimeException ignored)
+            {
+                // Invalid metadata is ignored; try the next endpoint.
+            }
         }
         return null;
     }
