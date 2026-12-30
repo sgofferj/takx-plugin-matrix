@@ -67,6 +67,9 @@ class MatrixModelsTest
               "reactions": [
                 {"key": "👍", "count": 2, "own": true},
                 {"key": "❤️", "count": 1, "own": false}
+              ],
+              "readReceipts": [
+                {"userId": "@bob:gofferje.net", "name": "Bob", "timestampMs": 1240}
               ]
             }
             """, TimelineEntry.class);
@@ -85,6 +88,10 @@ class MatrixModelsTest
         assertThat(entry.reactions().get(0).count()).isEqualTo(2);
         assertThat(entry.reactions().get(0).own()).isTrue();
         assertThat(entry.reactions().get(1).own()).isFalse();
+        assertThat(entry.readReceipts()).hasSize(1);
+        assertThat(entry.readReceipts().get(0).label()).isEqualTo("Bob");
+        assertThat(entry.readReceipts().get(0).userId()).isEqualTo("@bob:gofferje.net");
+        assertThat(entry.readReceipts().get(0).timestampMs()).isEqualTo(1240L);
     }
 
     @Test
@@ -104,6 +111,18 @@ class MatrixModelsTest
             }
             """, TimelineEntry.class);
         assertThat(entry.reactions()).isEmpty();
+        assertThat(entry.readReceipts()).isEmpty();
+    }
+
+    @Test
+    void typingUserSummaryFallsBackToUserId() throws Exception
+    {
+        TypingUserSummary named = mapper.readValue(
+            "{\"userId\":\"@alice:example.org\",\"name\":\"Alice\"}", TypingUserSummary.class);
+        TypingUserSummary unnamed = mapper.readValue(
+            "{\"userId\":\"@bob:example.org\",\"name\":\"  \"}", TypingUserSummary.class);
+        assertThat(named.label()).isEqualTo("Alice");
+        assertThat(unnamed.label()).isEqualTo("@bob:example.org");
     }
 
     @Test

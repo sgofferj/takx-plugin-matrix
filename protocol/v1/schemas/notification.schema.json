@@ -9,7 +9,7 @@
     "method": {
       "enum": [
         "event.status", "event.rooms", "event.timeline", "event.security",
-        "event.liveLocations", "event.attachment"
+        "event.liveLocations", "event.attachment", "event.typing"
       ]
     },
     "params": {

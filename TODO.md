@@ -44,9 +44,19 @@
   room invite/join/DM, HTML/links/auto-pagination, chat-window restore, notifications, attachment
   progress/cancel/Open; OD map interoperability testing waits for OD colleagues.
 
-## Verification (2026-12-30)
+## Verification (2026-12-30, 0.2.0)
 
 - `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
   pass (30 Rust tests).
-- `./gradlew test` passes 75 Java tests; `./gradlew pmdMain pmdTest` reports 0 violations.
+- `./gradlew test` passes 79 Java tests; `./gradlew pmdMain pmdTest` reports 0 violations.
 - Remaining unchecked items above are live/release-environment tests.
+
+## Completed in 0.2.0
+
+- [x] Message read receipts displayed (`Sent ✓`, `Read by …` with reader tooltip); receipts sent on
+  room open and when the workspace/chat window becomes visible or focused
+- [x] Unread badges cleared immediately when a room is opened/focused
+- [x] Typing notifications sent (debounced) and displayed in the chat header
+- [x] Streamed sidecar events, attachment upload progress/cancel, legacy SSO fallback, safe Matrix
+  HTML rendering, clickable links, auto-pagination, invite-to-room, chat-window restore, OD
+  cross-server safety override, protocol schemas/golden fixtures

@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "event.typing",
+  "params": {
+    "sequence": 14,
+    "roomId": "!ops:example.org",
+    "typing": [
+      { "userId": "@bob:example.org", "name": "Bob" }
+    ]
+  }
+}

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use futures_util::StreamExt;
 use matrix_sdk::attachment::{
     AttachmentConfig, AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
     Thumbnail,
@@ -48,6 +49,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::timeline::{
     EventTimelineItem, RoomExt, Timeline, TimelineDetails, TimelineFocus, TimelineItemContent,
+    TimelineReadReceiptTracking,
 };
 use mime::Mime;
 use rand::RngCore;
@@ -59,8 +61,9 @@ use tokio::task::JoinHandle;
 use url::Url;
 
 use crate::models::{
-    AccountMetadata, EmojiItem, LiveLocationShare, ReactionSummary, RoomSummary, SecurityStatus,
-    SessionStatus, TimelineEntry, TimelineSnapshot, VerificationFlow,
+    AccountMetadata, EmojiItem, LiveLocationShare, ReactionSummary, ReceiptSummary, RoomSummary,
+    SecurityStatus, SessionStatus, TimelineEntry, TimelineSnapshot, TypingUserSummary,
+    VerificationFlow,
 };
 use crate::protocol::{
     EventEmitter, INVALID_REQUEST, METHOD_NOT_FOUND, ProtocolError, error_response, result_response,
@@ -79,6 +82,8 @@ const MAX_IDENTIFIER_CHARS: usize = 256;
 const PAGE_SIZE: u16 = 30;
 const MAX_PAGE_SIZE: u16 = 100;
 const MAX_TIMELINE_ENTRIES: usize = 400;
+const MAX_READ_RECEIPTS: usize = 50;
+const MAX_TYPING_USERS: usize = 20;
 const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_MEDIA_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_FILENAME_CHARS: usize = 255;
@@ -146,6 +151,7 @@ struct ActiveSession {
     live_observers: HashMap<String, LiveLocationsObserver>,
     location_lines: HashMap<String, (f64, f64, u64)>,
     pending_uploads: Arc<Mutex<HashMap<String, PendingUpload>>>,
+    read_markers_ms: HashMap<String, u64>,
     dirty_rooms: bool,
     dirty_timelines: HashSet<String>,
     dirty_security: bool,
@@ -165,6 +171,15 @@ struct OpenTimeline {
     room_id: String,
     timeline: Timeline,
     reached_start: bool,
+    watch_task: JoinHandle<()>,
+    typing_task: JoinHandle<()>,
+}
+
+impl Drop for OpenTimeline {
+    fn drop(&mut self) {
+        self.watch_task.abort();
+        self.typing_task.abort();
+    }
 }
 
 struct IncomingVerification {
@@ -304,6 +319,13 @@ struct ToggleReactionParams {
 #[serde(rename_all = "camelCase")]
 struct RoomParams {
     room_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetTypingParams {
+    room_id: String,
+    typing: bool,
 }
 
 #[derive(Deserialize)]
@@ -476,6 +498,7 @@ impl AppState {
                     "room.mapItemCot",
                     "room.locationRule",
                     "room.markRead",
+                    "room.setTyping",
                     "room.join",
                     "room.invite",
                     "room.acceptInvite",
@@ -579,6 +602,10 @@ impl AppState {
             "room.markRead" => {
                 let params: RoomParams = parse_params(request.params.clone())?;
                 self.mark_read(params).await
+            }
+            "room.setTyping" => {
+                let params: SetTypingParams = parse_params(request.params.clone())?;
+                self.set_typing(params).await
             }
             "room.join" => {
                 let params: JoinRoomParams = parse_params(request.params.clone())?;
@@ -1048,7 +1075,7 @@ impl AppState {
     async fn rooms_list(&self) -> Result<Value, AppError> {
         let inner = self.inner.lock().await;
         let active = inner.active()?;
-        let rooms = room_summaries(&active.client).await;
+        let rooms = room_summaries(&active.client, &active.read_markers_ms).await;
         Ok(json!({
             "connection": connection_name(&active.connection),
             "rooms": rooms
@@ -1059,7 +1086,14 @@ impl AppState {
         validate_room_id(&params.room_id)?;
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
-        let opened = build_timeline(&active.client, &params.room_id).await?;
+        let opened = build_timeline(
+            &active.client,
+            &params.room_id,
+            self.inner.clone(),
+            self.wake.clone(),
+            self.emitter.clone(),
+        )
+        .await?;
         let snapshot = snapshot_from_timeline(&opened, active.client.user_id()).await?;
         if !active.open_timelines.contains_key(&params.room_id)
             && active.open_timelines.len() >= MAX_OPEN_TIMELINES
@@ -1157,7 +1191,14 @@ impl AppState {
             }
         }
         if !active.open_timelines.contains_key(&params.room_id) {
-            let opened = build_timeline(&active.client, &params.room_id).await?;
+            let opened = build_timeline(
+                &active.client,
+                &params.room_id,
+                self.inner.clone(),
+                self.wake.clone(),
+                self.emitter.clone(),
+            )
+            .await?;
             active.open_timelines.insert(params.room_id.clone(), opened);
         }
         let open = active
@@ -1568,16 +1609,49 @@ impl AppState {
         validate_room_id(&params.room_id)?;
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
-        let open = active
-            .open_timelines
-            .get(&params.room_id)
-            .ok_or_else(|| AppError::Room("Open the room before marking it read".to_owned()))?;
-        open.timeline
-            .mark_as_read(ReceiptType::Read)
-            .await
-            .map_err(matrix_error("Could not mark the room read"))?;
+        let latest_ms = {
+            let open = active
+                .open_timelines
+                .get(&params.room_id)
+                .ok_or_else(|| AppError::Room("Open the room before marking it read".to_owned()))?;
+            let latest_ms = open
+                .timeline
+                .room()
+                .latest_event_timestamp()
+                .map(|timestamp| i64::from(timestamp.0).max(0) as u64);
+            open.timeline
+                .mark_as_read(ReceiptType::Read)
+                .await
+                .map_err(matrix_error("Could not mark the room read"))?;
+            latest_ms
+        };
+        if let Some(marker) = latest_ms {
+            active
+                .read_markers_ms
+                .insert(params.room_id.clone(), marker);
+        }
         active.dirty_rooms = true;
+        drop(inner);
+        self.wake.notify_one();
         Ok(json!({ "ok": true }))
+    }
+
+    async fn set_typing(&self, params: SetTypingParams) -> Result<Value, AppError> {
+        validate_room_id(&params.room_id)?;
+        let room = {
+            let inner = self.inner.lock().await;
+            let active = inner.active()?;
+            let room_id = RoomId::parse(&params.room_id)
+                .map_err(|_| AppError::InvalidParams("Invalid room ID".to_owned()))?;
+            active
+                .client
+                .get_room(&room_id)
+                .ok_or_else(|| AppError::Room("Room is not available".to_owned()))?
+        };
+        room.typing_notice(params.typing)
+            .await
+            .map_err(matrix_error("Could not update typing state"))?;
+        Ok(json!({ "typing": params.typing }))
     }
 
     async fn join_room(&self, params: JoinRoomParams) -> Result<Value, AppError> {
@@ -2167,6 +2241,7 @@ impl Inner {
             live_observers: HashMap::new(),
             location_lines: HashMap::new(),
             pending_uploads,
+            read_markers_ms: HashMap::new(),
             dirty_rooms: true,
             dirty_timelines: HashSet::new(),
             dirty_security: true,
@@ -2182,6 +2257,7 @@ impl ActiveSession {
         }
         self.open_timelines.clear();
         self.dirty_timelines.clear();
+        self.read_markers_ms.clear();
     }
 
     fn mark_room_dirty(&mut self, room_id: &str) {
@@ -2848,7 +2924,8 @@ fn spawn_event_pump(
                         }
                         if active.dirty_rooms {
                             active.dirty_rooms = false;
-                            let rooms = room_summaries(&active.client).await;
+                            let rooms =
+                                room_summaries(&active.client, &active.read_markers_ms).await;
                             let payload = json!({
                                 "connection": connection_name(&active.connection),
                                 "rooms": rooms,
@@ -3257,7 +3334,10 @@ fn reencode_avatar(bytes: &[u8]) -> Result<Vec<u8>, AppError> {
     Ok(output.into_inner())
 }
 
-async fn room_summaries(client: &Client) -> Vec<RoomSummary> {
+async fn room_summaries(
+    client: &Client,
+    read_markers_ms: &HashMap<String, u64>,
+) -> Vec<RoomSummary> {
     let mut rooms = Vec::new();
     for room in client.rooms() {
         let membership = match room.state() {
@@ -3283,6 +3363,11 @@ async fn room_summaries(client: &Client) -> Vec<RoomSummary> {
         let latest_timestamp_ms = room
             .latest_event_timestamp()
             .map(|timestamp| i64::from(timestamp.0).max(0) as u64);
+        let marked_read = latest_timestamp_ms.is_some_and(|latest| {
+            read_markers_ms
+                .get(room.room_id().as_str())
+                .is_some_and(|marker| latest <= *marker)
+        });
         rooms.push(RoomSummary {
             room_id: room.room_id().to_string(),
             name: if display_name.is_empty() {
@@ -3294,8 +3379,16 @@ async fn room_summaries(client: &Client) -> Vec<RoomSummary> {
             is_direct: room.is_dm(),
             is_encrypted: room.encryption_state().is_encrypted(),
             membership: membership.to_owned(),
-            unread_messages: room.num_unread_messages(),
-            unread_notifications: room.num_unread_notifications(),
+            unread_messages: if marked_read {
+                0
+            } else {
+                room.num_unread_messages()
+            },
+            unread_notifications: if marked_read {
+                0
+            } else {
+                room.num_unread_notifications()
+            },
             latest_timestamp_ms,
         });
     }
@@ -3308,7 +3401,13 @@ async fn room_summaries(client: &Client) -> Vec<RoomSummary> {
     rooms
 }
 
-async fn build_timeline(client: &Client, room_id: &str) -> Result<OpenTimeline, AppError> {
+async fn build_timeline(
+    client: &Client,
+    room_id: &str,
+    inner: Arc<Mutex<Inner>>,
+    wake: Arc<Notify>,
+    emitter: EventEmitter,
+) -> Result<OpenTimeline, AppError> {
     let room_id = RoomId::parse(room_id)
         .map_err(|_| AppError::InvalidParams("Invalid room ID".to_owned()))?;
     let room = client
@@ -3319,6 +3418,7 @@ async fn build_timeline(client: &Client, room_id: &str) -> Result<OpenTimeline, 
         .with_focus(TimelineFocus::Live {
             hide_threaded_events: true,
         })
+        .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
         .build()
         .await
         .map_err(matrix_error("Could not open the room timeline"))?;
@@ -3326,11 +3426,63 @@ async fn build_timeline(client: &Client, room_id: &str) -> Result<OpenTimeline, 
         .paginate_backwards(PAGE_SIZE)
         .await
         .map_err(matrix_error("Could not load room messages"))?;
+    let (_, mut changes) = timeline.subscribe().await;
+    let watch_room = room_id.to_string();
+    let watch_task = tokio::spawn(async move {
+        while changes.next().await.is_some() {
+            {
+                let mut guard = inner.lock().await;
+                if let Some(active) = guard.session.as_mut() {
+                    active.mark_room_dirty(&watch_room);
+                }
+            }
+            wake.notify_one();
+        }
+    });
+    let (typing_guard, mut typing_updates) = room.subscribe_to_typing_notifications();
+    let typing_room = room_id.to_string();
+    let typing_task = tokio::spawn(async move {
+        let _guard = typing_guard;
+        loop {
+            match typing_updates.recv().await {
+                Ok(user_ids) => {
+                    let typing = typing_user_summaries(&room, user_ids).await;
+                    emitter.emit(
+                        "event.typing",
+                        json!({ "roomId": typing_room, "typing": typing }),
+                    );
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
     Ok(OpenTimeline {
         room_id: room_id.to_string(),
         timeline,
         reached_start,
+        watch_task,
+        typing_task,
     })
+}
+
+async fn typing_user_summaries(room: &Room, user_ids: Vec<OwnedUserId>) -> Vec<TypingUserSummary> {
+    let mut typing = Vec::new();
+    for user_id in user_ids.into_iter().take(MAX_TYPING_USERS) {
+        let name = match room.get_member_no_sync(&user_id).await {
+            Ok(Some(member)) => member
+                .display_name()
+                .map(|name| clean_system_text(name, 100))
+                .filter(|name| !name.is_empty() && name != user_id.as_str())
+                .unwrap_or_else(|| user_id.to_string()),
+            _ => user_id.to_string(),
+        };
+        typing.push(TypingUserSummary {
+            user_id: user_id.to_string(),
+            name,
+        });
+    }
+    typing
 }
 
 async fn snapshot_from_timeline(
@@ -3338,6 +3490,8 @@ async fn snapshot_from_timeline(
     own_user_id: Option<&matrix_sdk::ruma::UserId>,
 ) -> Result<TimelineSnapshot, AppError> {
     let items = open.timeline.items().await;
+    let room = open.timeline.room();
+    let mut receipt_names: HashMap<OwnedUserId, String> = HashMap::new();
     let mut entries = Vec::new();
     for item in items.iter().rev() {
         let Some(event) = item.as_event() else {
@@ -3392,6 +3546,7 @@ async fn snapshot_from_timeline(
             location_accuracy: location.map(|value| value.accuracy),
             location_ts: location.map(|value| value.timestamp_ms),
             reactions: reaction_summaries(event, own_user_id),
+            read_receipts: receipt_summaries(event, own_user_id, room, &mut receipt_names).await,
         });
         if entries.len() >= MAX_TIMELINE_ENTRIES {
             break;
@@ -3403,6 +3558,51 @@ async fn snapshot_from_timeline(
         entries,
         reached_start: open.reached_start,
     })
+}
+
+async fn receipt_summaries(
+    event: &EventTimelineItem,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+    room: &Room,
+    names: &mut HashMap<OwnedUserId, String>,
+) -> Vec<ReceiptSummary> {
+    let mut raw: Vec<(OwnedUserId, u64)> = event
+        .read_receipts()
+        .iter()
+        .filter(|(user_id, _)| !own_user_id.is_some_and(|own| own.as_str() == user_id.as_str()))
+        .map(|(user_id, receipt)| {
+            let timestamp_ms = receipt
+                .ts
+                .map(|ts| i64::from(ts.0).max(0) as u64)
+                .unwrap_or(0);
+            (user_id.clone(), timestamp_ms)
+        })
+        .collect();
+    raw.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.as_str().cmp(b.0.as_str())));
+    raw.truncate(MAX_READ_RECEIPTS);
+    let mut receipts = Vec::with_capacity(raw.len());
+    for (user_id, timestamp_ms) in raw {
+        let name = if let Some(name) = names.get(&user_id) {
+            name.clone()
+        } else {
+            let resolved = match room.get_member_no_sync(&user_id).await {
+                Ok(Some(member)) => member
+                    .display_name()
+                    .map(|name| clean_system_text(name, 100))
+                    .filter(|name| !name.is_empty() && name != user_id.as_str())
+                    .unwrap_or_else(|| user_id.to_string()),
+                _ => user_id.to_string(),
+            };
+            names.insert(user_id.clone(), resolved.clone());
+            resolved
+        };
+        receipts.push(ReceiptSummary {
+            user_id: user_id.to_string(),
+            name,
+            timestamp_ms,
+        });
+    }
+    receipts
 }
 
 fn reaction_summaries(
@@ -4549,6 +4749,7 @@ mod tests {
         assert!(capabilities.contains("auth.ssoFinish"));
         assert!(capabilities.contains("auth.ssoCancel"));
         assert!(capabilities.contains("attachment.cancel"));
+        assert!(capabilities.contains("room.setTyping"));
         assert!(capabilities.contains("room.join"));
         assert!(capabilities.contains("room.invite"));
         assert!(capabilities.contains("room.acceptInvite"));

@@ -1,6 +1,6 @@
 [package]
 name = "takx-matrixd"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.101"
 license = "GPL-3.0-only"
@@ -19,6 +19,7 @@ matrix-sdk-ui = { version = "=0.21.0", default-features = false, features = [
     "rustls-aws-lc-rs",
 ] }
 chacha20poly1305 = "0.10.1"
+futures-util = "0.3"
 hex = "0.4.3"
 image = { version = "=0.25.8", default-features = false, features = ["gif", "jpeg", "png"] }
 mime = "0.3"

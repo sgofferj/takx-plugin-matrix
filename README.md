@@ -3,7 +3,7 @@
 Matrix secure chat inside [TAKX](https://www.tak.gov/), implemented as a Java 17 app plugin with a
 Rust sidecar based on the Matrix Rust SDK.
 
-**Status:** early development (0.1.0). Encrypted chat, attachments, E2EE
+**Status:** early development (0.2.0). Encrypted chat, attachments, E2EE
 verification/recovery, interface modes and optional OpenDefence compatibility are implemented;
 this is not yet a complete Matrix client.
 
@@ -133,7 +133,11 @@ operator. Treat this as a **potential unauthorized data-egress vector** and appl
 - Invite users to joined rooms from the room header button or the room-list right-click menu
 - TAKX-mode chat windows remember which rooms were open, their docked/externalized state and last
   known geometry, and try to restore them after sign-in/restart
-- Text sending through the Matrix SDK send queue; sending/sent/failed states in the timeline
+- Text sending through the Matrix SDK send queue; sending/sent/failed states in the timeline,
+  per-message read receipts (`Sent ✓` / `Read by …` with reader tooltip), and typing indicators
+  (debounced outbound `m.typing` notices plus an inline “X is typing…” header status)
+- Opening or focusing the Matrix workspace/chat window sends the read receipt and clears the
+  room's unread badge in the room list
 - Attachment handling: send images and arbitrary files (up to 50 MiB) from the composer with an
   optional caption, live upload progress and Cancel; images are sent as `m.image` with safely
   generated 320 px thumbnails, other files as `m.file`/audio/video events. Received images show

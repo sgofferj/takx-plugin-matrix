@@ -208,8 +208,13 @@ class MatrixPanelTest
                             true, "sent", null, null, 0L, false, false,
                             60.169857, 24.938379, 5.0, 1L,
                             List.of(new net.gofferje.takx.matrix.model.ReactionSummary(
-                                "👍", 2, true)))),
+                                "👍", 2, true)),
+                            List.of(new net.gofferje.takx.matrix.model.ReceiptSummary(
+                                "@bob:gofferje.net", "Bob", 1_700_000_001_000L)))),
                     true), null);
+                panel.onTyping("!room:gofferje.net", List.of(
+                    new net.gofferje.takx.matrix.model.TypingUserSummary(
+                        "@bob:gofferje.net", "Bob")));
                 panel.setSize(900, 620);
                 layoutRecursively(panel);
                 BufferedImage rendered = new BufferedImage(900, 620, BufferedImage.TYPE_INT_ARGB);
@@ -223,6 +228,51 @@ class MatrixPanelTest
             }
         });
         assertThat(failure.get()).isNull();
+    }
+
+    @Test
+    void receiptSummaryTextShowsSentAndReadStates()
+    {
+        net.gofferje.takx.matrix.model.ReceiptSummary alice =
+            new net.gofferje.takx.matrix.model.ReceiptSummary(
+                "@alice:gofferje.net", "Alice", 1_700_000_000_000L);
+        net.gofferje.takx.matrix.model.ReceiptSummary bob =
+            new net.gofferje.takx.matrix.model.ReceiptSummary(
+                "@bob:gofferje.net", "Bob", 1_700_000_001_000L);
+        net.gofferje.takx.matrix.model.ReceiptSummary unnamed =
+            new net.gofferje.takx.matrix.model.ReceiptSummary(
+                "@carol:gofferje.net", " ", 0L);
+
+        assertThat(MatrixPanel.receiptSummaryText(List.of())).isEqualTo("Sent ✓");
+        assertThat(MatrixPanel.receiptSummaryText(List.of(alice))).isEqualTo("Read by Alice");
+        assertThat(MatrixPanel.receiptSummaryText(List.of(alice, bob)))
+            .isEqualTo("Read by Alice +1");
+        assertThat(MatrixPanel.receiptSummaryText(List.of(unnamed)))
+            .isEqualTo("Read by @carol:gofferje.net");
+        assertThat(MatrixPanel.receiptTooltipText(List.of(alice, bob)))
+            .contains("Alice", "Bob");
+        assertThat(MatrixPanel.receiptTooltipText(List.of())).isEmpty();
+    }
+
+    @Test
+    void typingTextDescribesSingleAndMultipleTypers()
+    {
+        net.gofferje.takx.matrix.model.TypingUserSummary alice =
+            new net.gofferje.takx.matrix.model.TypingUserSummary(
+                "@alice:gofferje.net", "Alice");
+        net.gofferje.takx.matrix.model.TypingUserSummary bob =
+            new net.gofferje.takx.matrix.model.TypingUserSummary(
+                "@bob:gofferje.net", "Bob");
+        net.gofferje.takx.matrix.model.TypingUserSummary carol =
+            new net.gofferje.takx.matrix.model.TypingUserSummary(
+                "@carol:gofferje.net", " ");
+
+        assertThat(MatrixPanel.typingText(List.of())).isEmpty();
+        assertThat(MatrixPanel.typingText(List.of(alice))).isEqualTo("Alice is typing…");
+        assertThat(MatrixPanel.typingText(List.of(alice, bob)))
+            .isEqualTo("Alice and Bob are typing…");
+        assertThat(MatrixPanel.typingText(List.of(alice, bob, carol)))
+            .isEqualTo("Alice and 2 others are typing…");
     }
 
     private static void layoutRecursively(Component component)

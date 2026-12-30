@@ -25,8 +25,10 @@ import gov.takx.api.plugin.app.IAppPluginManager;
 import gov.takx.api.plugin.support.SupportedPlatformVersion;
 import gov.takx.api.ui.ComponentPosition;
 import gov.takx.api.ui.IUISpaceManager;
+import gov.takx.api.ui.UISpaceFocusEvent;
 import gov.takx.api.ui.UISpaceResizeEvent;
 import gov.takx.api.ui.UISpaceStateChangeEvent;
+import gov.takx.api.ui.UISpaceVisibilityEvent;
 import gov.takx.api.mapobject.IMapObjectManager;
 import gov.takx.api.ui.contextmenu.IContextMenuManager;
 import gov.takx.platform.ui.ComponentDescriptor;
@@ -524,6 +526,7 @@ public class MatrixAppPlugin extends AAppPlugin
         if (existing != null)
         {
             uiSpaceManager.showComponent(existing.component());
+            currentController.markRoomRead(room.roomId());
             return;
         }
         String title = chatTitle(room);
@@ -729,6 +732,42 @@ public class MatrixAppPlugin extends AAppPlugin
         else
         {
             updateSavedChatWindow(roomId, existing.withDockingState(state));
+        }
+    }
+
+    /** Sends a read receipt when a Matrix workspace or chat window gains focus. */
+    public void onUISpaceFocus(@Observes UISpaceFocusEvent event)
+    {
+        if (event != null && running && event.hasFocus() && event.getComponent() != null)
+        {
+            markComponentRoomRead(event.getComponent());
+        }
+    }
+
+    /** Sends a read receipt when a Matrix workspace or chat window becomes visible. */
+    public void onUISpaceVisibility(@Observes UISpaceVisibilityEvent event)
+    {
+        if (event != null && running && event.isVisible() && event.getComponent() != null)
+        {
+            markComponentRoomRead(event.getComponent());
+        }
+    }
+
+    private void markComponentRoomRead(Component component)
+    {
+        MatrixWorkspaceController currentController = controller;
+        if (currentController == null)
+        {
+            return;
+        }
+        String roomId = roomIdForComponent(component);
+        if (roomId == null && panel != null && Objects.equals(component, panel))
+        {
+            roomId = panel.currentRoomId();
+        }
+        if (roomId != null && !roomId.isBlank())
+        {
+            currentController.markRoomRead(roomId);
         }
     }
 

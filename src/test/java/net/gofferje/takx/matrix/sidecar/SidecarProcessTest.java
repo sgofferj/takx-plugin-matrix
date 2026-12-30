@@ -34,7 +34,7 @@ class SidecarProcessTest
         {
             JsonNode result = sidecar.request("system.ping", null, Duration.ofSeconds(5));
             assertThat(result.path("protocol").asText()).isEqualTo("takx-matrix/1");
-            assertThat(result.path("sidecarVersion").asText()).isEqualTo("0.1.0");
+            assertThat(result.path("sidecarVersion").asText()).isEqualTo("0.2.0");
             assertThat(result.path("processId").asLong()).isEqualTo(sidecar.pid());
             assertThat(result.path("capabilities").toString()).contains("auth.loginPassword");
         }

@@ -8,11 +8,13 @@ import net.gofferje.takx.matrix.model.LiveLocationShare;
 import net.gofferje.takx.matrix.model.LocationFix;
 import net.gofferje.takx.matrix.model.MapSharePayload;
 import net.gofferje.takx.matrix.model.ReactionSummary;
+import net.gofferje.takx.matrix.model.ReceiptSummary;
 import net.gofferje.takx.matrix.model.RoomSummary;
 import net.gofferje.takx.matrix.model.SecurityStatus;
 import net.gofferje.takx.matrix.model.SessionStatus;
 import net.gofferje.takx.matrix.model.TimelineEntry;
 import net.gofferje.takx.matrix.model.TimelineSnapshot;
+import net.gofferje.takx.matrix.model.TypingUserSummary;
 import net.gofferje.takx.matrix.settings.InterfaceMode;
 import net.gofferje.takx.matrix.settings.MatrixSettings;
 import net.gofferje.takx.matrix.settings.OpenDefenceMode;
@@ -118,6 +120,13 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private static final int NOTICE_TIMEOUT_MS = 5_000;
     private static final int SCROLL_PAGINATION_THRESHOLD = 32;
     private static final int MAX_REACTION_LABEL_CHARS = 16;
+    private static final int MAX_RECEIPT_NAME_CHARS = 24;
+    private static final int MAX_TOOLTIP_RECEIPTS = 12;
+    private static final int SINGLE_RECEIPT = 1;
+    private static final int TYPING_IDLE_MS = 3_000;
+    private static final int TYPING_REFRESH_MS = 1_000;
+    private static final int TYPING_EXPIRY_MS = 8_000;
+    private static final int TYPING_DISPLAY_LIMIT = 2;
     private static final int MAX_UPLOAD_NAME_CHARS = 28;
     private static final int BYTES_PER_KIB = 1024;
     private static final long BYTES_PER_MIB = 1024L * 1024;
@@ -133,6 +142,8 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
 
     private final UiPalette palette = UiPalette.current();
     private final Timer noticeTimer;
+    private final Timer typingIdleTimer;
+    private final Timer typingExpiryTimer;
     private final CardLayout cards = new CardLayout();
     private final CardLayout mainCards = new CardLayout();
 
@@ -172,6 +183,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private final JPanel roomAvatarHolder = new JPanel(new BorderLayout());
     private final JLabel roomTitle = new JLabel(" ");
     private final JLabel roomSubtitleLabel = new JLabel(" ");
+    private final JLabel typingLabel = new JLabel(" ");
     private final JButton inviteButton = new JButton("Invite…");
     private final JPanel timelinePanel = new JPanel();
     private final JScrollPane timelineScroll = new JScrollPane(timelinePanel);
@@ -229,6 +241,9 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private boolean discoveryInitialized;
     private String currentCard = CARD_STARTUP;
     private String activeUploadId;
+    private boolean typingSent;
+    private String typingRoomId;
+    private long typingSentAtMs;
 
     private record RoomListSnapshot(List<RoomSummary> rooms, String connection)
     {
@@ -248,6 +263,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
         noticeTimer = new Timer(NOTICE_TIMEOUT_MS, event -> clearNotice());
         noticeTimer.setRepeats(false);
+        typingIdleTimer = new Timer(TYPING_IDLE_MS, event -> stopTyping());
+        typingIdleTimer.setRepeats(false);
+        typingExpiryTimer = new Timer(TYPING_EXPIRY_MS, event -> clearTypingIndicator());
+        typingExpiryTimer.setRepeats(false);
         startupCard.setBackground(palette.window);
         buildLoginCard();
         buildLockedCard();
@@ -297,6 +316,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
 
     public void setController(MatrixWorkspaceController controller)
     {
+        stopTyping();
         if (this.controller != null)
         {
             this.controller.removeListener(this);
@@ -893,8 +913,12 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         roomTitle.setForeground(palette.text);
         roomSubtitleLabel.setForeground(palette.muted);
         roomSubtitleLabel.setFont(roomSubtitleLabel.getFont().deriveFont(12f));
+        typingLabel.setForeground(palette.accent);
+        typingLabel.setFont(typingLabel.getFont().deriveFont(Font.ITALIC, 12f));
+        typingLabel.setVisible(false);
         titles.add(roomTitle);
         titles.add(roomSubtitleLabel);
+        titles.add(typingLabel);
         header.add(titles, BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
@@ -1287,8 +1311,15 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         }
     }
 
+    public String currentRoomId()
+    {
+        return selectedRoomId;
+    }
+
     private void showRoomInPanel(RoomSummary room)
     {
+        stopTyping();
+        clearTypingIndicator();
         selectedRoom = room;
         selectedRoomId = room.roomId();
         selectedRoomLocationAllowed = false;
@@ -1384,6 +1415,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         {
             return;
         }
+        stopTyping();
         controller.sendText(selectedRoomId, text, selectedLocationFix());
     }
 
@@ -1519,6 +1551,45 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         attachButton.setEnabled(canType);
         locationButton.setEnabled(canType && odAllowsSend() && selectedRoomLocationAllowed);
         sendButton.setEnabled(canType && composer.getText() != null && !composer.getText().isBlank());
+        updateTypingState(canType);
+    }
+
+    private void updateTypingState(boolean canType)
+    {
+        String roomId = selectedRoomId;
+        String text = composer.getText();
+        boolean shouldType = canType && controller != null && roomId != null
+            && text != null && !text.isBlank();
+        if (!shouldType)
+        {
+            stopTyping();
+            return;
+        }
+        if (typingSent && !roomId.equals(typingRoomId))
+        {
+            stopTyping();
+        }
+        long now = System.currentTimeMillis();
+        if (!typingSent || now - typingSentAtMs >= TYPING_REFRESH_MS)
+        {
+            controller.setTyping(roomId, true);
+            typingSent = true;
+            typingRoomId = roomId;
+            typingSentAtMs = now;
+        }
+        typingIdleTimer.restart();
+    }
+
+    private void stopTyping()
+    {
+        typingIdleTimer.stop();
+        if (typingSent && typingRoomId != null && controller != null)
+        {
+            controller.setTyping(typingRoomId, false);
+        }
+        typingSent = false;
+        typingRoomId = null;
+        typingSentAtMs = 0L;
     }
 
     private void showCard(String card)
@@ -1803,6 +1874,61 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     }
 
     @Override
+    public void onTyping(String roomId, List<TypingUserSummary> typing)
+    {
+        if (roomId == null || !roomId.equals(selectedRoomId))
+        {
+            return;
+        }
+        updateTypingIndicator(typing);
+    }
+
+    private void updateTypingIndicator(List<TypingUserSummary> typing)
+    {
+        String text = typingText(typing);
+        typingExpiryTimer.stop();
+        typingLabel.setText(text.isEmpty() ? " " : text);
+        typingLabel.setVisible(!text.isEmpty());
+        if (!text.isEmpty())
+        {
+            typingExpiryTimer.restart();
+        }
+        typingLabel.getParent().revalidate();
+        typingLabel.getParent().repaint();
+    }
+
+    private void clearTypingIndicator()
+    {
+        typingExpiryTimer.stop();
+        typingLabel.setText(" ");
+        if (typingLabel.isVisible())
+        {
+            typingLabel.setVisible(false);
+            typingLabel.getParent().revalidate();
+            typingLabel.getParent().repaint();
+        }
+    }
+
+    static String typingText(List<TypingUserSummary> typing)
+    {
+        if (typing == null || typing.isEmpty())
+        {
+            return "";
+        }
+        String first = shortenDisplayName(typing.get(0).label());
+        if (typing.size() == SINGLE_RECEIPT)
+        {
+            return first + " is typing…";
+        }
+        if (typing.size() <= TYPING_DISPLAY_LIMIT)
+        {
+            String second = shortenDisplayName(typing.get(1).label());
+            return first + " and " + second + " are typing…";
+        }
+        return first + " and " + (typing.size() - 1) + " others are typing…";
+    }
+
+    @Override
     public void onLocationRule(String roomId, boolean allowed)
     {
         if (roomId != null && roomId.equals(selectedRoomId))
@@ -1937,6 +2063,8 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     @Override
     public void onRoomClosed()
     {
+        stopTyping();
+        clearTypingIndicator();
         selectedRoomId = null;
         selectedRoom = null;
         selectedRoomLocationAllowed = false;
@@ -2305,16 +2433,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         if (!"system".equals(entry.kind()) && !"redacted".equals(entry.kind()))
         {
             addReactionControls(bubble, entry);
-        }
-        String state = entry.sendState();
-        if (own && ("sending".equals(state) || "failed".equals(state)))
-        {
-            JLabel stateLabel = new JLabel("failed".equals(state) ? "Not delivered" : "Sending…");
-            stateLabel.setFont(stateLabel.getFont().deriveFont(10f));
-            stateLabel.setForeground("failed".equals(state) ? palette.danger : new Color(0xC7DEF5));
-            stateLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
-            bubble.add(Box.createVerticalStrut(2));
-            bubble.add(stateLabel);
+            addReceiptStatus(bubble, entry);
         }
 
         JPanel line = new JPanel(new FlowLayout(own ? FlowLayout.RIGHT : FlowLayout.LEFT, 0, 0));
@@ -2328,6 +2447,94 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         Dimension preferred = row.getPreferredSize();
         row.setMaximumSize(new Dimension(Integer.MAX_VALUE, preferred.height));
         return row;
+    }
+
+    private void addReceiptStatus(RoundedPanel bubble, TimelineEntry entry)
+    {
+        if (!entry.own())
+        {
+            return;
+        }
+        String state = entry.sendState();
+        if ("sending".equals(state) || "failed".equals(state))
+        {
+            JLabel stateLabel = new JLabel("failed".equals(state) ? "Not delivered" : "Sending…");
+            stateLabel.setFont(stateLabel.getFont().deriveFont(10f));
+            stateLabel.setForeground("failed".equals(state) ? palette.danger : palette.muted);
+            stateLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+            bubble.add(Box.createVerticalStrut(2));
+            bubble.add(stateLabel);
+            return;
+        }
+        if (!"sent".equals(state))
+        {
+            return;
+        }
+        List<ReceiptSummary> receipts = entry.readReceipts();
+        JLabel stateLabel = new JLabel(receiptSummaryText(receipts));
+        stateLabel.setFont(stateLabel.getFont().deriveFont(10f));
+        stateLabel.setForeground(receipts.isEmpty() ? palette.muted : palette.success);
+        stateLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        if (!receipts.isEmpty())
+        {
+            stateLabel.setToolTipText(receiptTooltipText(receipts));
+        }
+        bubble.add(Box.createVerticalStrut(2));
+        bubble.add(stateLabel);
+    }
+
+    static String receiptSummaryText(List<ReceiptSummary> receipts)
+    {
+        if (receipts == null || receipts.isEmpty())
+        {
+            return "Sent ✓";
+        }
+        String first = shortenDisplayName(receipts.get(0).label());
+        if (receipts.size() == SINGLE_RECEIPT)
+        {
+            return "Read by " + first;
+        }
+        return "Read by " + first + " +" + (receipts.size() - 1);
+    }
+
+    static String receiptTooltipText(List<ReceiptSummary> receipts)
+    {
+        if (receipts == null || receipts.isEmpty())
+        {
+            return "";
+        }
+        StringBuilder text = new StringBuilder("Read by ");
+        int shown = Math.min(receipts.size(), MAX_TOOLTIP_RECEIPTS);
+        for (int index = 0; index < shown; index++)
+        {
+            if (index > 0)
+            {
+                text.append(", ");
+            }
+            ReceiptSummary receipt = receipts.get(index);
+            text.append(shortenDisplayName(receipt.label()));
+            if (receipt.timestampMs() > 0)
+            {
+                text.append(" (")
+                    .append(TIME_FORMAT.format(Instant.ofEpochMilli(receipt.timestampMs())))
+                    .append(')');
+            }
+        }
+        if (receipts.size() > shown)
+        {
+            text.append(" +").append(receipts.size() - shown).append(" more");
+        }
+        return text.toString();
+    }
+
+    private static String shortenDisplayName(String name)
+    {
+        String safe = name == null ? "" : name.trim();
+        if (safe.length() <= MAX_RECEIPT_NAME_CHARS)
+        {
+            return safe;
+        }
+        return safe.substring(0, MAX_RECEIPT_NAME_CHARS - 1) + "…";
     }
 
     private void addLocationChip(RoundedPanel bubble, TimelineEntry entry, boolean own)

@@ -27,7 +27,8 @@
         "locationTs": 1799999998000,
         "reactions": [
           { "key": "👍", "count": 2, "own": true }
-        ]
+        ],
+        "readReceipts": []
       }
     ]
   }

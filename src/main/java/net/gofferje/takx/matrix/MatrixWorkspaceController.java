@@ -13,6 +13,7 @@ import net.gofferje.takx.matrix.model.RoomSummary;
 import net.gofferje.takx.matrix.model.SecurityStatus;
 import net.gofferje.takx.matrix.model.SessionStatus;
 import net.gofferje.takx.matrix.model.TimelineSnapshot;
+import net.gofferje.takx.matrix.model.TypingUserSummary;
 import net.gofferje.takx.matrix.settings.MatrixSettings;
 import net.gofferje.takx.matrix.settings.OpenDefenceMode;
 import net.gofferje.takx.matrix.sidecar.NativeSidecar;
@@ -62,6 +63,8 @@ public final class MatrixWorkspaceController implements AutoCloseable
         void onRooms(RoomList rooms, String error);
 
         void onTimeline(TimelineSnapshot timeline, String error);
+
+        void onTyping(String roomId, List<TypingUserSummary> typing);
 
         void onSecurity(SecurityStatus status);
 
@@ -734,6 +737,49 @@ public final class MatrixWorkspaceController implements AutoCloseable
             openRoomIds.remove(roomId);
             paginationRooms.remove(roomId);
         }
+    }
+
+    public void markRoomRead(String roomId)
+    {
+        if (closed.get() || roomId == null || roomId.isBlank())
+        {
+            return;
+        }
+        executor.execute(() ->
+        {
+            try
+            {
+                ObjectNode params = mapper.createObjectNode();
+                params.put(KEY_ROOM_ID, roomId);
+                request("room.markRead", params, NORMAL_TIMEOUT);
+            }
+            catch (IOException | RuntimeException ignored)
+            {
+                // Read receipts are best-effort and must not disrupt the UI.
+            }
+        });
+    }
+
+    public void setTyping(String roomId, boolean typing)
+    {
+        if (closed.get() || roomId == null || roomId.isBlank())
+        {
+            return;
+        }
+        executor.execute(() ->
+        {
+            try
+            {
+                ObjectNode params = mapper.createObjectNode();
+                params.put(KEY_ROOM_ID, roomId);
+                params.put("typing", typing);
+                request("room.setTyping", params, NORMAL_TIMEOUT);
+            }
+            catch (IOException | RuntimeException ignored)
+            {
+                // Typing state is ephemeral and best-effort.
+            }
+        });
     }
 
     public void loadOlder()
@@ -1434,6 +1480,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
                 case "event.status" -> handleStatusEvent(params.path("status"));
                 case "event.rooms" -> handleRoomsEvent(params);
                 case "event.timeline" -> handleTimelineEvent(params.path("timeline"));
+                case "event.typing" -> handleTypingEvent(params);
                 case "event.security" -> handleSecurityEvent(params.path("security"));
                 case "event.liveLocations" -> handleLiveLocationsEvent(params.path("shares"));
                 case "event.attachment" -> handleAttachmentEvent(params);
@@ -1506,6 +1553,27 @@ public final class MatrixWorkspaceController implements AutoCloseable
             return;
         }
         publishTimeline(timeline);
+    }
+
+    private void handleTypingEvent(JsonNode params)
+    {
+        if (params == null || !params.isObject())
+        {
+            return;
+        }
+        String roomId = params.path(KEY_ROOM_ID).asText("");
+        if (roomId.isBlank() || !openRoomIds.contains(roomId))
+        {
+            return;
+        }
+        List<TypingUserSummary> typing = params.path("typing").isArray()
+            ? mapper.convertValue(
+                params.path("typing"), new TypeReference<List<TypingUserSummary>>()
+                {
+                })
+            : List.of();
+        List<TypingUserSummary> safe = typing == null ? List.of() : List.copyOf(typing);
+        forEachListener(listener -> listener.onTyping(roomId, safe));
     }
 
     private void handleSecurityEvent(JsonNode node) throws IOException

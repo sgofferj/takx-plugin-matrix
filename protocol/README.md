@@ -18,6 +18,8 @@ request responses. Every notification carries a monotonically increasing `sequen
 - `event.status` → `{status}` when the session/connection status changes.
 - `event.rooms` → `{connection, rooms}` when room summaries or connection state change.
 - `event.timeline` → `{timeline}` when an open room's timeline snapshot changes.
+- `event.typing` → `{roomId, typing: [{userId, name}]}` when other members' typing state
+  changes in an open room (own user excluded, capped at 20 names).
 - `event.security` → `{security}` when verification/recovery status changes (or `null` when signed out).
 - `event.liveLocations` → `{shares}` when active live-location shares change.
 - `event.attachment` → `{uploadId, roomId, fileName, phase, current, total, percent, message?}` as an
@@ -83,7 +85,10 @@ data directory and refuses to start a second writer for the same account.
   image/file/audio/video messages, `cotAvailable` for `m.location` messages carrying a size-valid
   `fi.opendefence.cot` extension, optional `locationLat/locationLon/locationAccuracy/locationTs`
   parsed from `fi.opendefence.location` (the trailing `📍` fallback line is stripped from displayed
-  body text), and `reactions: [{key, count, own}]` aggregated from Matrix reactions. Membership and
+  body text), `reactions: [{key, count, own}]` aggregated from Matrix reactions, and
+  `readReceipts: [{userId, name, timestampMs}]` for explicit read receipts on the entry (the signed-in
+  user is excluded; capped at 50 readers). Timeline receipt changes stream as `event.timeline`.
+  Membership and
   profile events carry exact change text (for example “Alice … joined the room”, “changed display
   name from … to …”). Raw CoT is deliberately not included in timeline snapshots.
 - `room.paginate` `{roomId, count?}` → load an older timeline page.
@@ -124,7 +129,10 @@ data directory and refuses to start a second writer for the same account.
 - `media.download` `{roomId, itemId}` → download/decrypt the message's original media into the
   sidecar private `downloads/` cache and return `{path}`; capped at 50 MiB. Java copies it to the
   user-chosen destination.
-- `room.markRead` `{roomId}` → send a read receipt.
+- `room.markRead` `{roomId}` → send a read receipt for the latest event and clear the room's
+  unread counts locally (until a newer message arrives).
+- `room.setTyping` `{roomId, typing}` → send or clear the current user's typing notice for a joined
+  room; client SDK deduplication/rate limiting applies.
 - `avatars.fetch` `{mxcUrl}` → download a Matrix room/user avatar, safely decode and re-encode it as
   a bounded 96×96 PNG under the sidecar's private `avatars/` cache, and return `{path}`.
 

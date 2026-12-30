@@ -7,6 +7,7 @@ import net.gofferje.takx.matrix.model.RoomSummary;
 import net.gofferje.takx.matrix.model.SessionStatus;
 import net.gofferje.takx.matrix.model.TimelineEntry;
 import net.gofferje.takx.matrix.model.TimelineSnapshot;
+import net.gofferje.takx.matrix.model.TypingUserSummary;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -41,7 +42,7 @@ class ProtocolFixturesTest
         assertThat(ping.path(FIELD_RESULT).path("protocol").asText()).isEqualTo("takx-matrix/1");
         assertThat(ping.path(FIELD_RESULT).path("capabilities").toString())
             .contains("room.invite", "room.locationRule", "avatars.fetch",
-                "auth.ssoStart", "attachment.cancel");
+                "auth.ssoStart", "attachment.cancel", "room.setTyping");
         JsonNode invite = mapper.readTree(Files.readString(GOLDEN.resolve("room-invite.request.json")));
         assertThat(invite.path("method").asText()).isEqualTo("room.invite");
         assertThat(invite.path(KEY_PARAMS).path("userId").asText()).startsWith("@");
@@ -54,7 +55,8 @@ class ProtocolFixturesTest
     void goldenNotificationFixturesMatchTheNotificationContract() throws Exception
     {
         for (String name : List.of(
-            "event-timeline.notification.json", "attachment-progress.notification.json"))
+            "event-timeline.notification.json", "attachment-progress.notification.json",
+            "event-typing.notification.json"))
         {
             JsonNode node = mapper.readTree(Files.readString(GOLDEN.resolve(name)));
             assertThat(node.path("jsonrpc").asText()).as(name).isEqualTo("2.0");
@@ -68,6 +70,8 @@ class ProtocolFixturesTest
             timelineNotification.path(KEY_PARAMS).path("timeline"), TimelineSnapshot.class);
         assertThat(timeline.roomId()).isEqualTo("!ops:example.org");
         assertThat(timeline.entries()).hasSize(1);
+        assertThat(timeline.entries().get(0).readReceipts()).hasSize(1);
+        assertThat(timeline.entries().get(0).readReceipts().get(0).label()).isEqualTo("Bob");
         JsonNode attachmentNotification = mapper.readTree(
             Files.readString(GOLDEN.resolve("attachment-progress.notification.json")));
         AttachmentProgress progress = mapper.treeToValue(
@@ -75,6 +79,12 @@ class ProtocolFixturesTest
         assertThat(progress.uploadId()).isEqualTo("0123456789abcdef0123456789abcdef");
         assertThat(progress.phase()).isEqualTo("uploading");
         assertThat(progress.percent()).isEqualTo(50);
+        JsonNode typingNotification = mapper.readTree(
+            Files.readString(GOLDEN.resolve("event-typing.notification.json")));
+        TypingUserSummary typing = mapper.treeToValue(
+            typingNotification.path(KEY_PARAMS).path("typing").get(0),
+            TypingUserSummary.class);
+        assertThat(typing.label()).isEqualTo("Bob");
     }
 
     @Test
@@ -98,6 +108,7 @@ class ProtocolFixturesTest
         assertThat(entry.formattedBody()).contains("<b>Bold</b>");
         assertThat(entry.reactions()).hasSize(1);
         assertThat(entry.reactions().get(0).own()).isTrue();
+        assertThat(entry.readReceipts()).isEmpty();
         assertThat(entry.locationLat()).isEqualTo(60.169857);
     }
 }

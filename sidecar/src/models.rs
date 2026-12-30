@@ -91,6 +91,7 @@ pub struct TimelineEntry {
     pub location_accuracy: Option<f64>,
     pub location_ts: Option<u64>,
     pub reactions: Vec<ReactionSummary>,
+    pub read_receipts: Vec<ReceiptSummary>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -99,6 +100,21 @@ pub struct ReactionSummary {
     pub key: String,
     pub count: u32,
     pub own: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptSummary {
+    pub user_id: String,
+    pub name: String,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypingUserSummary {
+    pub user_id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

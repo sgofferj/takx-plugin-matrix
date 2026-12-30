@@ -3,7 +3,7 @@
   "id": 1,
   "result": {
     "protocol": "takx-matrix/1",
-    "sidecarVersion": "0.1.0",
+    "sidecarVersion": "0.2.0",
     "processId": 4321,
     "capabilities": [
       "system.ping",
@@ -30,6 +30,7 @@
       "room.mapItemCot",
       "room.locationRule",
       "room.markRead",
+      "room.setTyping",
       "room.join",
       "room.invite",
       "room.acceptInvite",

@@ -5,7 +5,7 @@
   "type": "object",
   "required": [
     "itemId", "senderId", "senderName", "timestampMs", "kind", "body", "own",
-    "sendState", "mediaAvailable", "cotAvailable", "reactions"
+    "sendState", "mediaAvailable", "cotAvailable", "reactions", "readReceipts"
   ],
   "properties": {
     "itemId": { "type": "string" },
@@ -41,6 +41,19 @@
           "key": { "type": "string", "minLength": 1, "maxLength": 64 },
           "count": { "type": "integer", "minimum": 0 },
           "own": { "type": "boolean" }
+        }
+      }
+    },
+    "readReceipts": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["userId", "name", "timestampMs"],
+        "properties": {
+          "userId": { "type": "string" },
+          "name": { "type": "string", "maxLength": 100 },
+          "timestampMs": { "type": "integer", "minimum": 0 }
         }
       }
     }

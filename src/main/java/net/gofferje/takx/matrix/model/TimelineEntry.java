@@ -25,10 +25,12 @@ public record TimelineEntry(
     Double locationLon,
     Double locationAccuracy,
     Long locationTs,
-    List<ReactionSummary> reactions)
+    List<ReactionSummary> reactions,
+    List<ReceiptSummary> readReceipts)
 {
     public TimelineEntry
     {
         reactions = reactions == null ? List.of() : List.copyOf(reactions);
+        readReceipts = readReceipts == null ? List.of() : List.copyOf(readReceipts);
     }
 }

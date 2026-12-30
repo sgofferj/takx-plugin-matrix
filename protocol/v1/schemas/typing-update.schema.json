@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sgofferj/takx-plugin-matrix/protocol/v1/schemas/typing-update.schema.json",
+  "title": "Typing update event payload",
+  "type": "object",
+  "required": ["sequence", "roomId", "typing"],
+  "properties": {
+    "sequence": { "type": "integer", "minimum": 1 },
+    "roomId": { "type": "string" },
+    "typing": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": ["userId", "name"],
+        "properties": {
+          "userId": { "type": "string" },
+          "name": { "type": "string", "maxLength": 100 }
+        }
+      }
+    }
+  }
+}

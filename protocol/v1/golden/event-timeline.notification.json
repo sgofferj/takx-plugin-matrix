@@ -27,7 +27,10 @@
           "locationLon": null,
           "locationAccuracy": null,
           "locationTs": null,
-          "reactions": []
+          "reactions": [],
+          "readReceipts": [
+            { "userId": "@bob:example.org", "name": "Bob", "timestampMs": 1799999999500 }
+          ]
         }
       ]
     }
