@@ -1,0 +1,35 @@
+{
+  "jsonrpc": "2.0",
+  "method": "event.timeline",
+  "params": {
+    "sequence": 12,
+    "timeline": {
+      "roomId": "!ops:example.org",
+      "reachedStart": true,
+      "entries": [
+        {
+          "itemId": "item-1",
+          "eventId": "$event",
+          "senderId": "@alice:example.org",
+          "senderName": "Alice",
+          "timestampMs": 1799999999000,
+          "kind": "text",
+          "body": "Hello",
+          "formattedBody": null,
+          "own": true,
+          "sendState": "sent",
+          "fileName": null,
+          "mimeType": null,
+          "mediaSize": null,
+          "mediaAvailable": false,
+          "cotAvailable": false,
+          "locationLat": null,
+          "locationLon": null,
+          "locationAccuracy": null,
+          "locationTs": null,
+          "reactions": []
+        }
+      ]
+    }
+  }
+}

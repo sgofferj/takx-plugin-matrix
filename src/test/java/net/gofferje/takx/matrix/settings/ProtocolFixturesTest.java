@@ -2,9 +2,11 @@ package net.gofferje.takx.matrix.settings;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.gofferje.takx.matrix.model.AttachmentProgress;
 import net.gofferje.takx.matrix.model.RoomSummary;
 import net.gofferje.takx.matrix.model.SessionStatus;
 import net.gofferje.takx.matrix.model.TimelineEntry;
+import net.gofferje.takx.matrix.model.TimelineSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -18,6 +20,7 @@ class ProtocolFixturesTest
 {
     private static final Path GOLDEN = Path.of("protocol", "v1", "golden");
     private static final String FIELD_RESULT = "result";
+    private static final String KEY_PARAMS = "params";
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
@@ -37,13 +40,41 @@ class ProtocolFixturesTest
         JsonNode ping = mapper.readTree(Files.readString(GOLDEN.resolve("system-ping.response.json")));
         assertThat(ping.path(FIELD_RESULT).path("protocol").asText()).isEqualTo("takx-matrix/1");
         assertThat(ping.path(FIELD_RESULT).path("capabilities").toString())
-            .contains("room.invite", "room.locationRule", "avatars.fetch");
+            .contains("room.invite", "room.locationRule", "avatars.fetch",
+                "auth.ssoStart", "attachment.cancel");
         JsonNode invite = mapper.readTree(Files.readString(GOLDEN.resolve("room-invite.request.json")));
         assertThat(invite.path("method").asText()).isEqualTo("room.invite");
-        assertThat(invite.path("params").path("userId").asText()).startsWith("@");
+        assertThat(invite.path(KEY_PARAMS).path("userId").asText()).startsWith("@");
         JsonNode rule = mapper.readTree(
             Files.readString(GOLDEN.resolve("room-location-rule.request.json")));
-        assertThat(rule.path("params").path("allowOtherServers").asBoolean()).isTrue();
+        assertThat(rule.path(KEY_PARAMS).path("allowOtherServers").asBoolean()).isTrue();
+    }
+
+    @Test
+    void goldenNotificationFixturesMatchTheNotificationContract() throws Exception
+    {
+        for (String name : List.of(
+            "event-timeline.notification.json", "attachment-progress.notification.json"))
+        {
+            JsonNode node = mapper.readTree(Files.readString(GOLDEN.resolve(name)));
+            assertThat(node.path("jsonrpc").asText()).as(name).isEqualTo("2.0");
+            assertThat(node.has("id")).as(name).isFalse();
+            assertThat(node.path("method").asText()).as(name).startsWith("event.");
+            assertThat(node.path(KEY_PARAMS).path("sequence").asLong()).as(name).isPositive();
+        }
+        JsonNode timelineNotification = mapper.readTree(
+            Files.readString(GOLDEN.resolve("event-timeline.notification.json")));
+        TimelineSnapshot timeline = mapper.treeToValue(
+            timelineNotification.path(KEY_PARAMS).path("timeline"), TimelineSnapshot.class);
+        assertThat(timeline.roomId()).isEqualTo("!ops:example.org");
+        assertThat(timeline.entries()).hasSize(1);
+        JsonNode attachmentNotification = mapper.readTree(
+            Files.readString(GOLDEN.resolve("attachment-progress.notification.json")));
+        AttachmentProgress progress = mapper.treeToValue(
+            attachmentNotification.path(KEY_PARAMS), AttachmentProgress.class);
+        assertThat(progress.uploadId()).isEqualTo("0123456789abcdef0123456789abcdef");
+        assertThat(progress.phase()).isEqualTo("uploading");
+        assertThat(progress.percent()).isEqualTo(50);
     }
 
     @Test

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sgofferj/takx-plugin-matrix/protocol/v1/schemas/notification.schema.json",
+  "title": "takx-matrix/1 streamed JSON-RPC notification",
+  "type": "object",
+  "required": ["jsonrpc", "method", "params"],
+  "properties": {
+    "jsonrpc": { "const": "2.0" },
+    "method": {
+      "enum": [
+        "event.status", "event.rooms", "event.timeline", "event.security",
+        "event.liveLocations", "event.attachment"
+      ]
+    },
+    "params": {
+      "type": "object",
+      "required": ["sequence"],
+      "properties": {
+        "sequence": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "additionalProperties": false
+}

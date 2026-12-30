@@ -1,4 +1,6 @@
 use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -80,7 +82,55 @@ pub fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub fn write_response<W: Write>(writer: &mut W, response: &Value) -> io::Result<()> {
+pub type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+
+#[derive(Clone)]
+pub struct EventEmitter {
+    writer: Option<SharedWriter>,
+    sequence: Arc<AtomicU64>,
+}
+
+impl EventEmitter {
+    pub fn disabled() -> Self {
+        Self {
+            writer: None,
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn new(writer: SharedWriter) -> Self {
+        Self {
+            writer: Some(writer),
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn emit(&self, method: &str, params: Value) {
+        let Some(writer) = &self.writer else {
+            return;
+        };
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut fields = match params {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        fields.insert("sequence".to_owned(), json!(sequence));
+        let notification = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": Value::Object(fields),
+        });
+        let mut guard = match writer.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Err(error) = write_response(&mut **guard, &notification) {
+            eprintln!("protocol notification output error: {error}");
+        }
+    }
+}
+
+pub fn write_response<W: Write + ?Sized>(writer: &mut W, response: &Value) -> io::Result<()> {
     serde_json::to_writer(&mut *writer, response)?;
     writer.write_all(b"\n")?;
     writer.flush()
@@ -188,5 +238,46 @@ mod tests {
         write_response(&mut encoded, &response).unwrap();
         assert_eq!(encoded.iter().filter(|byte| **byte == b'\n').count(), 1);
         assert!(encoded.ends_with(b"\n"));
+    }
+
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedBuffer {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn notifications_are_sequenced_single_line_json_rpc_messages() {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let writer: SharedWriter = Arc::new(Mutex::new(Box::new(SharedBuffer(buffer.clone()))));
+        let emitter = EventEmitter::new(writer);
+        emitter.emit(
+            "event.status",
+            json!({ "status": { "authenticated": true } }),
+        );
+        emitter.emit("event.rooms", json!({ "rooms": [] }));
+        let encoded = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = encoded.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first: Value = serde_json::from_str(lines[0]).unwrap();
+        let second: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(first["jsonrpc"], "2.0");
+        assert_eq!(first["method"], "event.status");
+        assert_eq!(first["params"]["sequence"], 1);
+        assert!(first.get("id").is_none());
+        assert_eq!(second["params"]["sequence"], 2);
+    }
+
+    #[test]
+    fn disabled_emitter_discards_events() {
+        let emitter = EventEmitter::disabled();
+        emitter.emit("event.status", json!({ "status": null }));
     }
 }

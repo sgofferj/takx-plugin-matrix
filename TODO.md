@@ -30,19 +30,23 @@
 
 ## Remaining feature/hardening work
 
-- [ ] Streamed sidecar events instead of UI polling
-- [ ] Attachment upload progress and cancel
-- [ ] Legacy Matrix SSO fallback (native MAS OAuth is implemented)
+- [x] Streamed sidecar events instead of UI polling (sequence-numbered JSON-RPC notifications for
+  status, rooms, open timelines, security, live locations and attachment progress; Java IPC
+  demultiplexes notifications from request responses and reconnects on sidecar exit)
+- [x] Attachment upload progress and cancel (`event.attachment` phases with bytes/percent,
+  `attachment.cancel` via SDK send-queue handle abort, inline Swing progress bar with Cancel)
+- [x] Legacy Matrix SSO fallback (`auth.ssoStart`/`ssoFinish`/`ssoCancel` using homeserver
+  `m.login.sso`/`loginToken`; OAuth tab automatically falls back when native MAS OAuth is
+  unavailable; `authKind: "sso"` session restore)
 - [x] Protocol JSON schemas and golden fixtures (`protocol/v1/` + `ProtocolFixturesTest`)
 - [ ] Clean-VM release tests on Linux and Windows
-- [ ] Live user testing: Settings/OD gating and safety override, OAuth login, room invite/join/DM,
-  HTML/links/auto-pagination, chat-window restore, notifications, attachment Open; OD map
-  interoperability testing waits for OD colleagues.
+- [ ] Live user testing: Settings/OD gating and safety override, OAuth login, legacy SSO fallback,
+  room invite/join/DM, HTML/links/auto-pagination, chat-window restore, notifications, attachment
+  progress/cancel/Open; OD map interoperability testing waits for OD colleagues.
 
-## Verification (2026-12-28)
+## Verification (2026-12-30)
 
-- Committed as `9e37ff9` on `main` (not pushed; no new release; version remains `0.1.0`).
 - `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
-  pass (24 Rust tests).
-- `./gradlew test` passes 72 Java tests; `./gradlew pmdMain pmdTest` reports 0 violations.
-- Remaining unchecked items above are the next session's work / live-test items.
+  pass (30 Rust tests).
+- `./gradlew test` passes 75 Java tests; `./gradlew pmdMain pmdTest` reports 0 violations.
+- Remaining unchecked items above are live/release-environment tests.

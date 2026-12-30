@@ -78,11 +78,10 @@ Use designated non-production accounts only. No credentials are stored in this r
 
 ## Planned next
 
-- Attachment hardening (large/malicious media fixtures, transfer progress/cancel)
+- Additional attachment hardening fixtures (malformed/huge media metadata edge cases)
 - Dependency/SBOM checks, automated CI assembly of full plugin archives, and clean-VM smoke tests
-- Streamed sidecar events instead of UI polling and request cancellation
-- Legacy Matrix SSO fallback (native MAS OAuth is implemented)
-- Live end-to-end OAuth and verification/recovery testing against designated test accounts
+- Live end-to-end OAuth, legacy SSO, attachment progress/cancel, streamed-event and
+  verification/recovery testing against designated test accounts
 - Later ODMatrix compatibility: optional KML/KMZ/GPX overlay import, calls and polls (out of the
   current compatibility scope)
 

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import net.gofferje.takx.matrix.model.AttachmentProgress;
 import net.gofferje.takx.matrix.model.LiveLocationShare;
 import net.gofferje.takx.matrix.model.LocationFix;
 import net.gofferje.takx.matrix.model.MapSharePayload;
@@ -33,7 +34,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -86,6 +86,8 @@ public final class MatrixWorkspaceController implements AutoCloseable
         void onSettings(MatrixSettings settings);
 
         void onOAuthWaiting(boolean waiting);
+
+        void onAttachmentProgress(AttachmentProgress progress);
     }
 
     public record RoomList(List<RoomSummary> rooms, String connection)
@@ -104,10 +106,6 @@ public final class MatrixWorkspaceController implements AutoCloseable
     private static final Duration AVATAR_TIMEOUT = Duration.ofSeconds(20);
     private static final Duration ATTACHMENT_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration MEDIA_TIMEOUT = Duration.ofSeconds(120);
-    private static final long REFRESH_INITIAL_DELAY_MS = 1_500L;
-    private static final long REFRESH_PERIOD_MS = 2_000L;
-    private static final int ROOM_POLL_EVERY_REFRESHES = 2;
-    private static final long LIVE_LOCATION_POLL_MS = 5_000L;
     private static final String KEY_ROOM_ID = "roomId";
     private static final String KEY_FLOW_ID = "flowId";
     private static final String KEY_PATH = "path";
@@ -139,14 +137,12 @@ public final class MatrixWorkspaceController implements AutoCloseable
     private volatile SessionStatus status = SessionStatus.unconfigured();
     private volatile SecurityStatus securityStatus;
     private volatile MatrixSettings currentSettings;
-    private volatile String lastPeriodicError;
     private volatile List<LiveLocationShare> lastLiveShares = List.of();
     private volatile OAuthCallbackServer oauthServer;
     private volatile String oauthFlowId;
+    private volatile String browserLoginKind = "oauth";
     private boolean notificationBaselineReady;
-    private ScheduledFuture<?> refreshFuture;
-    private int periodicCounter;
-    private long lastLivePollMs;
+    private boolean reconnectScheduled;
 
     public MatrixWorkspaceController(
         Path dataRoot,
@@ -347,6 +343,10 @@ public final class MatrixWorkspaceController implements AutoCloseable
                 lastLiveShares = List.of();
                 publishLiveLocations(List.of());
             }
+            else if (safe.openDefenceMode().allowsReceive())
+            {
+                pollLiveLocations();
+            }
             refreshOpenLocationRules();
             if (!safe.notifyNewMessages())
             {
@@ -405,25 +405,14 @@ public final class MatrixWorkspaceController implements AutoCloseable
             if (initial.authenticated())
             {
                 publishSecurity(loadSecurity());
+                publishRooms(readRooms());
+                pollLiveLocations();
             }
-            startRefreshLoop();
         }
         catch (IOException | RuntimeException e)
         {
             publishStatus(SessionStatus.unconfigured());
             publishNotice("Could not start Matrix: " + safeMessage(e));
-        }
-    }
-
-    private void startRefreshLoop()
-    {
-        if (refreshFuture == null && !closed.get())
-        {
-            refreshFuture = executor.scheduleWithFixedDelay(
-                this::periodicRefresh,
-                REFRESH_INITIAL_DELAY_MS,
-                REFRESH_PERIOD_MS,
-                TimeUnit.MILLISECONDS);
         }
     }
 
@@ -472,6 +461,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             }
             OAuthCallbackServer callbackServer = null;
             String startedFlowId = null;
+            String startedKind = "oauth";
             try
             {
                 callbackServer = OAuthCallbackServer.start(this::onOAuthCallback);
@@ -482,30 +472,44 @@ public final class MatrixWorkspaceController implements AutoCloseable
                 {
                     params.put("homeserver", homeserverText);
                 }
-                JsonNode result = request("auth.oauthStart", params, AUTH_TIMEOUT);
+                JsonNode result;
+                try
+                {
+                    result = request("auth.oauthStart", params, AUTH_TIMEOUT);
+                }
+                catch (IOException | RuntimeException oauthError)
+                {
+                    publishNotice("OAuth sign-in is unavailable; trying legacy SSO…");
+                    startedKind = "sso";
+                    result = request("auth.ssoStart", params, AUTH_TIMEOUT);
+                }
                 startedFlowId = result.path(KEY_FLOW_ID).asText("");
                 String url = result.path("url").asText("");
                 if (!startedFlowId.isBlank() && !url.isBlank())
                 {
                     oauthServer = callbackServer;
                     oauthFlowId = startedFlowId;
+                    browserLoginKind = startedKind;
                     publishOAuthWaiting(true);
                     publishNotice("Complete sign-in in your web browser…");
                     openBrowser(url, startedFlowId);
                     return;
                 }
-                failOAuthStart(callbackServer, startedFlowId,
-                    "Matrix server did not start OAuth sign-in");
+                failOAuthStart(callbackServer, startedFlowId, startedKind,
+                    "Matrix server did not start browser sign-in");
             }
             catch (IOException | RuntimeException e)
             {
-                failOAuthStart(callbackServer, startedFlowId, safeMessage(e));
+                failOAuthStart(callbackServer, startedFlowId, startedKind, safeMessage(e));
             }
         });
     }
 
     private void failOAuthStart(
-        OAuthCallbackServer callbackServer, String startedFlowId, String notice)
+        OAuthCallbackServer callbackServer,
+        String startedFlowId,
+        String kind,
+        String notice)
     {
         if (callbackServer != null)
         {
@@ -514,7 +518,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
         cleanupOAuthState();
         if (startedFlowId != null && !startedFlowId.isBlank())
         {
-            cancelOAuthOnSidecar(startedFlowId);
+            cancelOAuthOnSidecar(startedFlowId, kind);
         }
         publishOAuthWaiting(false);
         publishNotice(notice);
@@ -563,12 +567,14 @@ public final class MatrixWorkspaceController implements AutoCloseable
         {
             return;
         }
+        String kind = browserLoginKind;
         try
         {
             ObjectNode params = mapper.createObjectNode();
             params.put(KEY_FLOW_ID, flowId);
             params.put("callbackUrl", callbackUrl);
-            JsonNode result = request("auth.oauthFinish", params, AUTH_TIMEOUT);
+            String method = "sso".equals(kind) ? "auth.ssoFinish" : "auth.oauthFinish";
+            JsonNode result = request(method, params, AUTH_TIMEOUT);
             SessionStatus newStatus = mapper.treeToValue(result, SessionStatus.class);
             cleanupOAuthState();
             publishOAuthWaiting(false);
@@ -589,10 +595,11 @@ public final class MatrixWorkspaceController implements AutoCloseable
     private void cancelOAuthInternal(String notice, boolean informSidecar)
     {
         String flowId = oauthFlowId;
+        String kind = browserLoginKind;
         cleanupOAuthState();
         if (informSidecar && flowId != null)
         {
-            cancelOAuthOnSidecar(flowId);
+            cancelOAuthOnSidecar(flowId, kind);
         }
         publishOAuthWaiting(false);
         if (notice != null && !notice.isBlank())
@@ -601,17 +608,18 @@ public final class MatrixWorkspaceController implements AutoCloseable
         }
     }
 
-    private void cancelOAuthOnSidecar(String flowId)
+    private void cancelOAuthOnSidecar(String flowId, String kind)
     {
         try
         {
             ObjectNode params = mapper.createObjectNode();
             params.put(KEY_FLOW_ID, flowId);
-            request("auth.oauthCancel", params, NORMAL_TIMEOUT);
+            String method = "sso".equals(kind) ? "auth.ssoCancel" : "auth.oauthCancel";
+            request(method, params, NORMAL_TIMEOUT);
         }
         catch (IOException | RuntimeException ignored)
         {
-            // The sidecar also removes pending OAuth data on logout/exit.
+            // The sidecar also removes pending sign-in data on logout/exit.
         }
     }
 
@@ -620,6 +628,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
         OAuthCallbackServer server = oauthServer;
         oauthServer = null;
         oauthFlowId = null;
+        browserLoginKind = "oauth";
         if (server != null)
         {
             server.close();
@@ -1154,7 +1163,7 @@ public final class MatrixWorkspaceController implements AutoCloseable
             return;
         }
         LocationFix effectiveLocation = odAllowsSend() ? location : null;
-        submitUi("Uploading attachment…", () ->
+        submitUi("Queueing attachment…", () ->
         {
             ObjectNode params = mapper.createObjectNode();
             params.put(KEY_ROOM_ID, roomId);
@@ -1168,8 +1177,32 @@ public final class MatrixWorkspaceController implements AutoCloseable
             request("room.sendAttachment", params, ATTACHMENT_TIMEOUT);
             publishTextQueued(roomId);
             publishNotice("Attachment queued");
-            reloadRoom(roomId);
             return null;
+        });
+    }
+
+    public void cancelAttachment(String uploadId)
+    {
+        if (uploadId == null || uploadId.isBlank() || closed.get())
+        {
+            return;
+        }
+        executor.execute(() ->
+        {
+            try
+            {
+                ObjectNode params = mapper.createObjectNode();
+                params.put("uploadId", uploadId);
+                JsonNode result = request("attachment.cancel", params, NORMAL_TIMEOUT);
+                if (!result.path("cancelled").asBoolean(false))
+                {
+                    publishNotice("Attachment could not be cancelled");
+                }
+            }
+            catch (IOException | RuntimeException e)
+            {
+                publishNotice(safeMessage(e));
+            }
         });
     }
 
@@ -1377,7 +1410,182 @@ public final class MatrixWorkspaceController implements AutoCloseable
         Void run() throws IOException;
     }
 
-    private void periodicRefresh()
+    private void onSidecarNotification(JsonNode notification)
+    {
+        if (closed.get() || notification == null)
+        {
+            return;
+        }
+        executor.execute(() -> handleSidecarNotification(notification));
+    }
+
+    private void handleSidecarNotification(JsonNode notification)
+    {
+        if (closed.get())
+        {
+            return;
+        }
+        try
+        {
+            String method = notification.path("method").asText("");
+            JsonNode params = notification.path("params");
+            switch (method)
+            {
+                case "event.status" -> handleStatusEvent(params.path("status"));
+                case "event.rooms" -> handleRoomsEvent(params);
+                case "event.timeline" -> handleTimelineEvent(params.path("timeline"));
+                case "event.security" -> handleSecurityEvent(params.path("security"));
+                case "event.liveLocations" -> handleLiveLocationsEvent(params.path("shares"));
+                case "event.attachment" -> handleAttachmentEvent(params);
+                default ->
+                {
+                    // Unknown events are ignored for forward compatibility.
+                }
+            }
+        }
+        catch (IOException | RuntimeException ignored)
+        {
+            // A malformed or stale event must not stop later streamed updates.
+        }
+    }
+
+    private void handleStatusEvent(JsonNode node) throws IOException
+    {
+        if (node == null || !node.isObject())
+        {
+            return;
+        }
+        SessionStatus newStatus = mapper.treeToValue(node, SessionStatus.class);
+        if (newStatus == null || newStatus.equals(status))
+        {
+            return;
+        }
+        publishStatus(newStatus);
+        if (!newStatus.authenticated())
+        {
+            if (!openRoomIds.isEmpty())
+            {
+                openRoomIds.clear();
+                paginationRooms.clear();
+                publishRoomClosed();
+            }
+            publishRooms(new RoomList(List.of(), newStatus.connection()));
+            publishSecurity(null);
+            if (!lastLiveShares.isEmpty())
+            {
+                lastLiveShares = List.of();
+                publishLiveLocations(List.of());
+            }
+        }
+    }
+
+    private void handleRoomsEvent(JsonNode params) throws IOException
+    {
+        if (params == null || !params.isObject())
+        {
+            return;
+        }
+        List<RoomSummary> rooms = params.path("rooms").isArray()
+            ? mapper.convertValue(params.path("rooms"), new TypeReference<List<RoomSummary>>()
+            {
+            })
+            : List.of();
+        publishRooms(new RoomList(rooms, params.path("connection").asText("offline")));
+    }
+
+    private void handleTimelineEvent(JsonNode node) throws IOException
+    {
+        if (node == null || !node.isObject())
+        {
+            return;
+        }
+        TimelineSnapshot timeline = mapper.treeToValue(node, TimelineSnapshot.class);
+        if (timeline == null || timeline.roomId() == null
+            || !openRoomIds.contains(timeline.roomId()))
+        {
+            return;
+        }
+        publishTimeline(timeline);
+    }
+
+    private void handleSecurityEvent(JsonNode node) throws IOException
+    {
+        SecurityStatus newSecurity = node == null || node.isNull() || node.isMissingNode()
+            ? null
+            : mapper.treeToValue(node, SecurityStatus.class);
+        if (Objects.equals(newSecurity, securityStatus))
+        {
+            return;
+        }
+        publishSecurity(newSecurity);
+    }
+
+    private void handleLiveLocationsEvent(JsonNode node) throws IOException
+    {
+        List<LiveLocationShare> shares = node != null && node.isArray()
+            ? mapper.convertValue(node, new TypeReference<List<LiveLocationShare>>()
+            {
+            })
+            : List.of();
+        shares = shares == null ? List.of() : List.copyOf(shares);
+        if (!odAllowsReceive())
+        {
+            shares = List.of();
+        }
+        if (shares.equals(lastLiveShares))
+        {
+            return;
+        }
+        lastLiveShares = shares;
+        publishLiveLocations(shares);
+    }
+
+    private void handleAttachmentEvent(JsonNode params) throws IOException
+    {
+        if (params == null || !params.isObject())
+        {
+            return;
+        }
+        AttachmentProgress progress = mapper.treeToValue(params, AttachmentProgress.class);
+        if (progress != null)
+        {
+            publishAttachmentProgress(progress);
+        }
+    }
+
+    private void onSidecarClosed()
+    {
+        if (closed.get())
+        {
+            return;
+        }
+        executor.execute(() ->
+        {
+            if (closed.get())
+            {
+                return;
+            }
+            publishNotice("Matrix connection lost; reconnecting…");
+            closeDeadSidecar();
+            scheduleReconnect(2_000L);
+        });
+    }
+
+    private void scheduleReconnect(long delayMs)
+    {
+        if (closed.get() || reconnectScheduled)
+        {
+            return;
+        }
+        reconnectScheduled = true;
+        executor.schedule(() ->
+        {
+            reconnectScheduled = false;
+            reconnectAfterClose();
+        }, delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    private void reconnectAfterClose()
     {
         if (closed.get())
         {
@@ -1386,72 +1594,34 @@ public final class MatrixWorkspaceController implements AutoCloseable
         try
         {
             SessionStatus current = loadStatus();
-            if (!current.equals(status))
-            {
-                publishStatus(current);
-                if (!current.authenticated())
-                {
-                    if (!openRoomIds.isEmpty())
-                    {
-                        openRoomIds.clear();
-                        publishRoomClosed();
-                    }
-                    publishRooms(new RoomList(List.of(), current.connection()));
-                    publishSecurity(null);
-                    if (!lastLiveShares.isEmpty())
-                    {
-                        lastLiveShares = List.of();
-                        publishLiveLocations(List.of());
-                    }
-                    lastPeriodicError = null;
-                    return;
-                }
-            }
+            publishStatus(current);
+            publishSecurity(current.authenticated() ? loadSecurity() : null);
             if (!current.authenticated())
             {
                 return;
             }
-            periodicCounter++;
-            if (periodicCounter % ROOM_POLL_EVERY_REFRESHES == 0)
-            {
-                publishRooms(readRooms());
-                long now = System.currentTimeMillis();
-                if (now - lastLivePollMs >= LIVE_LOCATION_POLL_MS)
-                {
-                    lastLivePollMs = now;
-                    pollLiveLocations();
-                }
-            }
-            SecurityStatus latestSecurity = loadSecurity();
-            if (!latestSecurity.equals(securityStatus))
-            {
-                publishSecurity(latestSecurity);
-            }
+            publishRooms(readRooms());
             for (String roomId : List.copyOf(openRoomIds))
             {
                 try
                 {
                     ObjectNode params = mapper.createObjectNode();
                     params.put(KEY_ROOM_ID, roomId);
-                    JsonNode timeline = request("room.timeline", params, NORMAL_TIMEOUT);
-                    publishTimeline(mapper.treeToValue(timeline, TimelineSnapshot.class));
+                    JsonNode result = request("room.open", params, NORMAL_TIMEOUT);
+                    publishTimeline(mapper.treeToValue(result, TimelineSnapshot.class));
                 }
                 catch (IOException | RuntimeException ignored)
                 {
-                    // One unavailable room must not stop refreshes for other open chats.
+                    // Other open chats can still be restored.
                 }
             }
-            lastPeriodicError = null;
+            pollLiveLocations();
         }
         catch (IOException | RuntimeException e)
         {
-            String error = safeMessage(e);
-            if (!error.equals(lastPeriodicError))
-            {
-                lastPeriodicError = error;
-                publishNotice("Matrix connection problem: " + error);
-            }
+            publishNotice("Matrix connection problem: " + safeMessage(e));
             closeDeadSidecar();
+            scheduleReconnect(5_000L);
         }
     }
 
@@ -1540,6 +1710,8 @@ public final class MatrixWorkspaceController implements AutoCloseable
         closeDeadSidecar();
         Path executable = NativeSidecar.install(dataRoot, version);
         SidecarProcess started = SidecarProcess.start(executable, dataRoot, mapper);
+        started.setNotificationHandler(this::onSidecarNotification);
+        started.setCloseHandler(this::onSidecarClosed);
         sidecar = started;
         try
         {
@@ -1684,6 +1856,11 @@ public final class MatrixWorkspaceController implements AutoCloseable
         forEachListener(listener -> listener.onOAuthWaiting(waiting));
     }
 
+    private void publishAttachmentProgress(AttachmentProgress progress)
+    {
+        forEachListener(listener -> listener.onAttachmentProgress(progress));
+    }
+
     private void publishTimeline(TimelineSnapshot timeline)
     {
         forEachListener(listener -> listener.onTimeline(timeline, null));
@@ -1775,10 +1952,6 @@ public final class MatrixWorkspaceController implements AutoCloseable
         if (!closed.compareAndSet(false, true))
         {
             return;
-        }
-        if (refreshFuture != null)
-        {
-            refreshFuture.cancel(false);
         }
         cleanupOAuthState();
         executor.shutdownNow();

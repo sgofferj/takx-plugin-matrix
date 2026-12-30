@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sgofferj/takx-plugin-matrix/protocol/v1/schemas/attachment-progress.schema.json",
+  "title": "AttachmentProgress event payload",
+  "type": "object",
+  "required": [
+    "sequence", "uploadId", "roomId", "fileName", "phase",
+    "current", "total", "percent"
+  ],
+  "properties": {
+    "sequence": { "type": "integer", "minimum": 1 },
+    "uploadId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "roomId": { "type": "string" },
+    "fileName": { "type": "string" },
+    "phase": {
+      "enum": ["queued", "uploading", "sending", "retrying", "done", "failed", "cancelled"]
+    },
+    "current": { "type": "integer", "minimum": 0 },
+    "total": { "type": "integer", "minimum": 0 },
+    "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "message": { "type": "string" }
+  }
+}

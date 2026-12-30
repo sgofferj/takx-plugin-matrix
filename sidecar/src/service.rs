@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use matrix_sdk::attachment::{
     AttachmentConfig, AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
@@ -36,8 +36,12 @@ use matrix_sdk::ruma::events::{
     key::verification::request::ToDeviceKeyVerificationRequestEventContent,
 };
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedMxcUri, OwnedUserId, RoomId, RoomOrAliasId, UInt, uint};
+use matrix_sdk::ruma::{
+    OwnedMxcUri, OwnedTransactionId, OwnedUserId, RoomId, RoomOrAliasId, UInt, uint,
+};
+use matrix_sdk::send_queue::{RoomSendQueueUpdate, SendHandle, SendQueueUpdate};
 use matrix_sdk::store::RoomLoadSettings;
+use matrix_sdk::utils::UrlOrQuery;
 use matrix_sdk::{
     Client, LoopCtrl, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange,
     SqliteStoreConfig,
@@ -50,7 +54,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify, broadcast};
 use tokio::task::JoinHandle;
 use url::Url;
 
@@ -59,7 +63,7 @@ use crate::models::{
     SessionStatus, TimelineEntry, TimelineSnapshot, VerificationFlow,
 };
 use crate::protocol::{
-    INVALID_REQUEST, METHOD_NOT_FOUND, ProtocolError, error_response, result_response,
+    EventEmitter, INVALID_REQUEST, METHOD_NOT_FOUND, ProtocolError, error_response, result_response,
 };
 use crate::vault::{self, VaultMaterial};
 
@@ -84,7 +88,9 @@ const PREVIEW_MAX_DIMENSION: u32 = 360;
 const THUMBNAIL_MAX_DIMENSION: u32 = 320;
 
 pub struct AppState {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
+    emitter: EventEmitter,
+    wake: Arc<Notify>,
     _account_lock: File,
 }
 
@@ -92,12 +98,14 @@ struct Inner {
     data_dir: PathBuf,
     session: Option<ActiveSession>,
     pending_oauth: Option<PendingOAuth>,
+    pending_sso: Option<PendingSso>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AuthKind {
     Matrix,
     OAuth,
+    Sso,
 }
 
 impl AuthKind {
@@ -105,6 +113,7 @@ impl AuthKind {
         match self {
             Self::Matrix => "password",
             Self::OAuth => "oauth",
+            Self::Sso => "sso",
         }
     }
 }
@@ -113,6 +122,13 @@ struct PendingOAuth {
     flow_id: String,
     client: Client,
     state: CsrfToken,
+    redirect_uri: Url,
+    material: VaultMaterial,
+}
+
+struct PendingSso {
+    flow_id: String,
+    client: Client,
     redirect_uri: Url,
     material: VaultMaterial,
 }
@@ -129,6 +145,20 @@ struct ActiveSession {
     avatar_lookup_done: bool,
     live_observers: HashMap<String, LiveLocationsObserver>,
     location_lines: HashMap<String, (f64, f64, u64)>,
+    pending_uploads: Arc<Mutex<HashMap<String, PendingUpload>>>,
+    dirty_rooms: bool,
+    dirty_timelines: HashSet<String>,
+    dirty_security: bool,
+}
+
+#[derive(Clone)]
+struct PendingUpload {
+    upload_id: String,
+    room_id: String,
+    file_name: String,
+    total_bytes: u64,
+    transaction_id: OwnedTransactionId,
+    handle: SendHandle,
 }
 
 struct OpenTimeline {
@@ -213,6 +243,34 @@ struct OAuthFinishParams {
 #[serde(rename_all = "camelCase")]
 struct OAuthFlowParams {
     flow_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SsoStartParams {
+    server: String,
+    redirect_uri: String,
+    #[serde(default)]
+    homeserver: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SsoFinishParams {
+    flow_id: String,
+    callback_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SsoFlowParams {
+    flow_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelUploadParams {
+    upload_id: String,
 }
 
 #[derive(Deserialize)]
@@ -334,6 +392,10 @@ struct AvatarParams {
 
 impl AppState {
     pub fn new(data_dir: PathBuf) -> Result<Self, AppError> {
+        Self::with_events(data_dir, EventEmitter::disabled())
+    }
+
+    pub fn with_events(data_dir: PathBuf, emitter: EventEmitter) -> Result<Self, AppError> {
         fs::create_dir_all(&data_dir).map_err(io_error)?;
         vault::set_directory_permissions(&data_dir).map_err(vault_error)?;
         let lock_path = data_dir.join("account.lock");
@@ -349,11 +411,14 @@ impl AppState {
             AppError::Io("Matrix account data is already in use by another instance".to_owned())
         })?;
         Ok(Self {
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 data_dir,
                 session: None,
                 pending_oauth: None,
-            }),
+                pending_sso: None,
+            })),
+            emitter,
+            wake: Arc::new(Notify::new()),
             _account_lock: lock_file,
         })
     }
@@ -361,7 +426,9 @@ impl AppState {
     pub async fn initialize(&self) {
         let mut inner = self.inner.lock().await;
         if inner.session.is_none()
-            && let Err(error) = inner.restore_saved_session().await
+            && let Err(error) = inner
+                .restore_saved_session(&self.inner, &self.emitter, &self.wake)
+                .await
         {
             eprintln!("Matrix session was not restored automatically: {error}");
         }
@@ -391,6 +458,9 @@ impl AppState {
                     "auth.oauthStart",
                     "auth.oauthFinish",
                     "auth.oauthCancel",
+                    "auth.ssoStart",
+                    "auth.ssoFinish",
+                    "auth.ssoCancel",
                     "session.status",
                     "session.unlock",
                     "session.logout",
@@ -401,6 +471,7 @@ impl AppState {
                     "room.sendText",
                     "room.sendMapItem",
                     "room.sendAttachment",
+                    "attachment.cancel",
                     "room.toggleReaction",
                     "room.mapItemCot",
                     "room.locationRule",
@@ -440,6 +511,18 @@ impl AppState {
                 let params: OAuthFlowParams = parse_params(request.params.clone())?;
                 self.oauth_cancel(params).await
             }
+            "auth.ssoStart" => {
+                let params: SsoStartParams = parse_params(request.params.clone())?;
+                self.sso_start(params).await
+            }
+            "auth.ssoFinish" => {
+                let params: SsoFinishParams = parse_params(request.params.clone())?;
+                self.sso_finish(params).await
+            }
+            "auth.ssoCancel" => {
+                let params: SsoFlowParams = parse_params(request.params.clone())?;
+                self.sso_cancel(params).await
+            }
             "session.status" => self.status().await,
             "session.unlock" => self.unlock().await,
             "session.logout" => self.logout().await,
@@ -467,6 +550,10 @@ impl AppState {
             "room.sendAttachment" => {
                 let params: SendAttachmentParams = parse_params(request.params.clone())?;
                 self.send_attachment(params).await
+            }
+            "attachment.cancel" => {
+                let params: CancelUploadParams = parse_params(request.params.clone())?;
+                self.cancel_attachment(params).await
             }
             "room.toggleReaction" => {
                 let params: ToggleReactionParams = parse_params(request.params.clone())?;
@@ -553,9 +640,9 @@ impl AppState {
         if inner.session.is_some() || inner.metadata()?.is_some() {
             return Err(AppError::AlreadyConfigured);
         }
-        if inner.pending_oauth.is_some() {
+        if inner.pending_oauth.is_some() || inner.pending_sso.is_some() {
             return Err(AppError::Auth(
-                "An OAuth sign-in is already in progress".to_owned(),
+                "A browser sign-in is already in progress".to_owned(),
             ));
         }
         let account_dir = inner.account_dir();
@@ -584,7 +671,16 @@ impl AppState {
                     vault::clear_material(&inner.data_dir);
                     return Err(error);
                 }
-                inner.install_session(client, metadata, AuthKind::Matrix, material, &account_dir);
+                inner.install_session(
+                    &self.inner,
+                    &self.emitter,
+                    &self.wake,
+                    client,
+                    metadata,
+                    AuthKind::Matrix,
+                    material,
+                    &account_dir,
+                );
                 serde_json::to_value(inner.status()).map_err(json_error)
             }
             Err(error) => {
@@ -612,9 +708,9 @@ impl AppState {
         if inner.session.is_some() || inner.metadata()?.is_some() {
             return Err(AppError::AlreadyConfigured);
         }
-        if inner.pending_oauth.is_some() {
+        if inner.pending_oauth.is_some() || inner.pending_sso.is_some() {
             return Err(AppError::Auth(
-                "An OAuth sign-in is already in progress".to_owned(),
+                "A browser sign-in is already in progress".to_owned(),
             ));
         }
         cleanup_account_dirs(&inner.data_dir);
@@ -727,7 +823,16 @@ impl AppState {
         let PendingOAuth {
             client, material, ..
         } = pending;
-        inner.install_session(client, metadata, AuthKind::OAuth, material, &account_dir);
+        inner.install_session(
+            &self.inner,
+            &self.emitter,
+            &self.wake,
+            client,
+            metadata,
+            AuthKind::OAuth,
+            material,
+            &account_dir,
+        );
         serde_json::to_value(inner.status()).map_err(json_error)
     }
 
@@ -748,12 +853,172 @@ impl AppState {
         Ok(json!({ "cancelled": true }))
     }
 
+    async fn sso_start(&self, params: SsoStartParams) -> Result<Value, AppError> {
+        validate_server(&params.server)?;
+        let redirect_uri = validate_loopback_redirect(&params.redirect_uri)?;
+        let homeserver = params
+            .homeserver
+            .as_deref()
+            .map(validate_oauth_homeserver)
+            .transpose()?;
+        let server = if homeserver.is_some() {
+            params.server.trim().to_owned()
+        } else {
+            normalize_oauth_server(&params.server)?
+        };
+        let mut inner = self.inner.lock().await;
+        if inner.session.is_some() || inner.metadata()?.is_some() {
+            return Err(AppError::AlreadyConfigured);
+        }
+        if inner.pending_oauth.is_some() || inner.pending_sso.is_some() {
+            return Err(AppError::Auth(
+                "A browser sign-in is already in progress".to_owned(),
+            ));
+        }
+        cleanup_account_dirs(&inner.data_dir);
+        vault::clear_material(&inner.data_dir);
+        let account_dir = inner.account_dir();
+        let cache_dir = inner.cache_dir();
+        let material = VaultMaterial::generate();
+        match perform_sso_start(
+            &server,
+            homeserver.as_deref(),
+            redirect_uri,
+            &account_dir,
+            &cache_dir,
+            material,
+        )
+        .await
+        {
+            Ok((pending, url)) => {
+                let flow_id = pending.flow_id.clone();
+                inner.pending_sso = Some(pending);
+                Ok(json!({ "flowId": flow_id, "url": url }))
+            }
+            Err(error) => {
+                cleanup_account_dirs(&inner.data_dir);
+                vault::clear_material(&inner.data_dir);
+                Err(error)
+            }
+        }
+    }
+
+    async fn sso_finish(&self, params: SsoFinishParams) -> Result<Value, AppError> {
+        if params.callback_url.is_empty()
+            || params.callback_url.len() > 2048
+            || params.callback_url.chars().any(char::is_control)
+        {
+            return Err(AppError::InvalidParams(
+                "Invalid SSO callback URL".to_owned(),
+            ));
+        }
+        let mut inner = self.inner.lock().await;
+        let Some(pending) = inner.pending_sso.take() else {
+            return Err(AppError::Auth("No SSO sign-in is in progress".to_owned()));
+        };
+        if pending.flow_id != params.flow_id {
+            inner.pending_sso = Some(pending);
+            return Err(AppError::InvalidParams(
+                "SSO sign-in flow does not match".to_owned(),
+            ));
+        }
+        let callback = match validate_callback_url(&params.callback_url, &pending.redirect_uri) {
+            Ok(url) => url,
+            Err(error) => {
+                abort_pending_sso(&inner, pending).await;
+                return Err(error);
+            }
+        };
+        let login_result = match pending
+            .client
+            .matrix_auth()
+            .login_with_sso_callback(UrlOrQuery::Url(callback))
+        {
+            Ok(login) => login
+                .request_refresh_token()
+                .initial_device_display_name("TAKX Matrix")
+                .send()
+                .await
+                .map_err(|error| {
+                    AppError::Auth(format!(
+                        "Sign-in failed: {}",
+                        sanitize_error(&error.to_string())
+                    ))
+                }),
+            Err(_) => Err(AppError::Auth(
+                "Sign-in failed: callback did not include a login token".to_owned(),
+            )),
+        };
+        if let Err(error) = login_result {
+            abort_pending_sso(&inner, pending).await;
+            return Err(error);
+        }
+        let Some(session) = pending.client.matrix_auth().session() else {
+            abort_pending_sso(&inner, pending).await;
+            return Err(AppError::Auth(
+                "Homeserver did not return a session".to_owned(),
+            ));
+        };
+        let metadata = AccountMetadata {
+            version: ACCOUNT_METADATA_VERSION,
+            auth_kind: AuthKind::Sso.as_str().to_owned(),
+            homeserver: pending.client.homeserver().to_string(),
+            user_id: session.meta.user_id.to_string(),
+            device_id: session.meta.device_id.to_string(),
+            created_at_ms: now_ms(),
+        };
+        let data_dir = inner.data_dir.clone();
+        let account_dir = inner.account_dir();
+        if let Err(error) = persist_account(
+            &data_dir,
+            &account_dir,
+            &metadata,
+            &session,
+            &pending.material,
+        ) {
+            abort_pending_sso(&inner, pending).await;
+            return Err(error);
+        }
+        let PendingSso {
+            client, material, ..
+        } = pending;
+        inner.install_session(
+            &self.inner,
+            &self.emitter,
+            &self.wake,
+            client,
+            metadata,
+            AuthKind::Sso,
+            material,
+            &account_dir,
+        );
+        serde_json::to_value(inner.status()).map_err(json_error)
+    }
+
+    async fn sso_cancel(&self, params: SsoFlowParams) -> Result<Value, AppError> {
+        let mut inner = self.inner.lock().await;
+        let Some(pending) = inner.pending_sso.take() else {
+            return Ok(json!({ "cancelled": false }));
+        };
+        if pending.flow_id != params.flow_id {
+            inner.pending_sso = Some(pending);
+            return Err(AppError::InvalidParams(
+                "SSO sign-in flow does not match".to_owned(),
+            ));
+        }
+        cleanup_account_dirs(&inner.data_dir);
+        vault::clear_material(&inner.data_dir);
+        Ok(json!({ "cancelled": true }))
+    }
+
     async fn unlock(&self) -> Result<Value, AppError> {
         let mut inner = self.inner.lock().await;
         if inner.session.is_some() {
             return serde_json::to_value(inner.status()).map_err(json_error);
         }
-        inner.restore_saved_session().await?;
+        inner
+            .restore_saved_session(&self.inner, &self.emitter, &self.wake)
+            .await?;
         serde_json::to_value(inner.status()).map_err(json_error)
     }
 
@@ -776,6 +1041,7 @@ impl AppState {
         };
         cleanup_account_dirs(&inner.data_dir);
         vault::clear_material(&inner.data_dir);
+        self.wake.notify_one();
         Ok(json!({ "loggedOut": true, "remoteLogout": remote_logout }))
     }
 
@@ -904,6 +1170,7 @@ impl AppState {
             .send_with_extra_content(content, extra_content)
             .await
             .map_err(matrix_error("Could not queue the message"))?;
+        active.mark_room_dirty(&params.room_id);
         Ok(json!({ "queued": true }))
     }
 
@@ -933,6 +1200,7 @@ impl AppState {
             .with_extra_content(extra_content)
             .await
             .map_err(matrix_error("Could not queue the map item message"))?;
+        active.mark_room_dirty(&params.room_id);
         Ok(json!({ "queued": true }))
     }
 
@@ -1034,11 +1302,90 @@ impl AppState {
         if let Some(extra_content) = extra_content {
             config = config.extra_content(Some(extra_content));
         }
-        room.send_queue()
+        let upload_id = random_flow_id();
+        let file_name_for_event = filename.clone();
+        let handle = room
+            .send_queue()
             .send_attachment(filename, content_type, data, config)
             .await
             .map_err(matrix_error("Could not queue the attachment"))?;
-        Ok(json!({ "queued": true }))
+        let transaction_id = handle.transaction_id().to_owned();
+        active.pending_uploads.lock().await.insert(
+            upload_id.clone(),
+            PendingUpload {
+                upload_id: upload_id.clone(),
+                room_id: params.room_id.clone(),
+                file_name: file_name_for_event.clone(),
+                total_bytes: file_size,
+                transaction_id,
+                handle,
+            },
+        );
+        active.mark_room_dirty(&params.room_id);
+        emit_attachment_progress(
+            &self.emitter,
+            &upload_id,
+            &params.room_id,
+            &file_name_for_event,
+            "queued",
+            0,
+            file_size,
+            None,
+        );
+        self.wake.notify_one();
+        Ok(json!({
+            "queued": true,
+            "uploadId": upload_id,
+            "fileName": file_name_for_event,
+            "totalBytes": file_size
+        }))
+    }
+
+    async fn cancel_attachment(&self, params: CancelUploadParams) -> Result<Value, AppError> {
+        let upload_id = params.upload_id.trim();
+        if upload_id.len() != 32
+            || !upload_id
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
+        {
+            return Err(AppError::InvalidParams(
+                "Invalid attachment upload ID".to_owned(),
+            ));
+        }
+        let uploads = {
+            let inner = self.inner.lock().await;
+            let active = inner.active()?;
+            active.pending_uploads.clone()
+        };
+        let upload = {
+            let pending = uploads.lock().await;
+            pending.get(upload_id).cloned()
+        };
+        let Some(upload) = upload else {
+            return Ok(json!({ "cancelled": false }));
+        };
+        let cancelled = upload
+            .handle
+            .abort()
+            .await
+            .map_err(matrix_error("Could not cancel the attachment upload"))?;
+        if cancelled {
+            let removed = uploads.lock().await.remove(upload_id);
+            if removed.is_some() {
+                emit_attachment_progress(
+                    &self.emitter,
+                    &upload.upload_id,
+                    &upload.room_id,
+                    &upload.file_name,
+                    "cancelled",
+                    upload.total_bytes,
+                    upload.total_bytes,
+                    None,
+                );
+            }
+            self.wake.notify_one();
+        }
+        Ok(json!({ "cancelled": cancelled }))
     }
 
     async fn toggle_reaction(&self, params: ToggleReactionParams) -> Result<Value, AppError> {
@@ -1079,6 +1426,7 @@ impl AppState {
             .toggle_reaction(&target, &params.key)
             .await
             .map_err(matrix_error("Could not update reaction"))?;
+        active.mark_room_dirty(&params.room_id);
         Ok(json!({ "added": added }))
     }
 
@@ -1212,79 +1560,14 @@ impl AppState {
     async fn live_locations(&self) -> Result<Value, AppError> {
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
-        let rooms = active.client.rooms();
-        let joined: Vec<_> = rooms
-            .into_iter()
-            .filter(|room| room.state() == RoomState::Joined)
-            .collect();
-        let joined_ids: HashSet<String> = joined
-            .iter()
-            .map(|room| room.room_id().to_string())
-            .collect();
-        active
-            .live_observers
-            .retain(|room_id, _| joined_ids.contains(room_id));
-        for room in &joined {
-            let room_id = room.room_id().to_string();
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                active.live_observers.entry(room_id)
-            {
-                let observer = room.live_locations_observer().await;
-                slot.insert(observer);
-            }
-        }
-        let mut shares = Vec::new();
-        for (room_id, observer) in &active.live_observers {
-            let Ok(parsed_room_id) = RoomId::parse(room_id) else {
-                continue;
-            };
-            let Some(room) = active.client.get_room(&parsed_room_id) else {
-                continue;
-            };
-            let (current, _stream) = observer.subscribe();
-            for share in current.iter() {
-                let name = room
-                    .get_member_no_sync(&share.user_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|member| member.display_name().map(str::to_owned))
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| share.user_id.to_string());
-                let (geo_uri, fix_ms) = match &share.last_location {
-                    Some(last) => (
-                        Some(last.location.uri.clone()),
-                        i64::from(last.ts.0).max(0) as u64,
-                    ),
-                    None => (None, 0),
-                };
-                shares.push(LiveLocationShare {
-                    user_id: share.user_id.to_string(),
-                    name,
-                    start_ms: i64::from(share.beacon_info.ts.0).max(0) as u64,
-                    timeout_ms: share
-                        .beacon_info
-                        .timeout
-                        .as_millis()
-                        .min(u128::from(u64::MAX)) as u64,
-                    geo_uri,
-                    fix_ms,
-                });
-                if shares.len() >= 200 {
-                    break;
-                }
-            }
-            if shares.len() >= 200 {
-                break;
-            }
-        }
+        let shares = collect_live_locations(active).await;
         Ok(json!({ "shares": shares }))
     }
 
     async fn mark_read(&self, params: RoomParams) -> Result<Value, AppError> {
         validate_room_id(&params.room_id)?;
-        let inner = self.inner.lock().await;
-        let active = inner.active()?;
+        let mut inner = self.inner.lock().await;
+        let active = inner.active_mut()?;
         let open = active
             .open_timelines
             .get(&params.room_id)
@@ -1293,6 +1576,7 @@ impl AppState {
             .mark_as_read(ReceiptType::Read)
             .await
             .map_err(matrix_error("Could not mark the room read"))?;
+        active.dirty_rooms = true;
         Ok(json!({ "ok": true }))
     }
 
@@ -1309,13 +1593,14 @@ impl AppState {
         }
         let alias = <&RoomOrAliasId>::try_from(target)
             .map_err(|_| AppError::InvalidParams("Invalid room ID or alias".to_owned()))?;
-        let inner = self.inner.lock().await;
-        let active = inner.active()?;
+        let mut inner = self.inner.lock().await;
+        let active = inner.active_mut()?;
         let room = active
             .client
             .join_room_by_id_or_alias(alias, &[])
             .await
             .map_err(matrix_error("Could not join the room"))?;
+        active.dirty_rooms = true;
         Ok(json!({
             "roomId": room.room_id().to_string(),
             "joined": true
@@ -1327,8 +1612,8 @@ impl AppState {
         validate_identifier(&params.user_id, "user ID")?;
         let user_id = OwnedUserId::try_from(params.user_id.as_str())
             .map_err(|_| AppError::InvalidParams("Invalid Matrix user ID".to_owned()))?;
-        let inner = self.inner.lock().await;
-        let active = inner.active()?;
+        let mut inner = self.inner.lock().await;
+        let active = inner.active_mut()?;
         if active
             .client
             .user_id()
@@ -1352,6 +1637,7 @@ impl AppState {
         room.invite_user_by_id(&user_id)
             .await
             .map_err(matrix_error("Could not invite the user"))?;
+        active.dirty_rooms = true;
         Ok(json!({
             "invited": true,
             "roomId": room_id.to_string(),
@@ -1361,8 +1647,8 @@ impl AppState {
 
     async fn accept_invite(&self, params: RoomParams) -> Result<Value, AppError> {
         validate_room_id(&params.room_id)?;
-        let inner = self.inner.lock().await;
-        let active = inner.active()?;
+        let mut inner = self.inner.lock().await;
+        let active = inner.active_mut()?;
         let room_id = RoomId::parse(&params.room_id)
             .map_err(|_| AppError::InvalidParams("Invalid room ID".to_owned()))?;
         let room = active
@@ -1375,6 +1661,7 @@ impl AppState {
         room.join()
             .await
             .map_err(matrix_error("Could not accept the invitation"))?;
+        active.dirty_rooms = true;
         Ok(json!({
             "roomId": room_id.to_string(),
             "joined": true
@@ -1383,8 +1670,8 @@ impl AppState {
 
     async fn decline_invite(&self, params: RoomParams) -> Result<Value, AppError> {
         validate_room_id(&params.room_id)?;
-        let inner = self.inner.lock().await;
-        let active = inner.active()?;
+        let mut inner = self.inner.lock().await;
+        let active = inner.active_mut()?;
         let room_id = RoomId::parse(&params.room_id)
             .map_err(|_| AppError::InvalidParams("Invalid room ID".to_owned()))?;
         let room = active
@@ -1397,6 +1684,7 @@ impl AppState {
         room.leave()
             .await
             .map_err(matrix_error("Could not decline the invitation"))?;
+        active.dirty_rooms = true;
         Ok(json!({
             "roomId": room_id.to_string(),
             "declined": true
@@ -1407,8 +1695,8 @@ impl AppState {
         validate_identifier(&params.user_id, "user ID")?;
         let user_id = OwnedUserId::try_from(params.user_id.as_str())
             .map_err(|_| AppError::InvalidParams("Invalid Matrix user ID".to_owned()))?;
-        let inner = self.inner.lock().await;
-        let active = inner.active()?;
+        let mut inner = self.inner.lock().await;
+        let active = inner.active_mut()?;
         if let Some(existing) = active.client.get_dm_room(&user_id) {
             return Ok(json!({
                 "roomId": existing.room_id().to_string(),
@@ -1420,6 +1708,7 @@ impl AppState {
             .create_dm(&user_id)
             .await
             .map_err(matrix_error("Could not start the direct message"))?;
+        active.dirty_rooms = true;
         Ok(json!({
             "roomId": room.room_id().to_string(),
             "created": true
@@ -1430,6 +1719,7 @@ impl AppState {
         let mut inner = self.inner.lock().await;
         let active = inner.active_mut()?;
         let status = build_security_status(active).await?;
+        active.dirty_security = false;
         serde_json::to_value(status).map_err(json_error)
     }
 
@@ -1457,6 +1747,7 @@ impl AppState {
             .wait_for_e2ee_initialization_tasks()
             .await;
         let status = build_security_status(active).await?;
+        active.dirty_security = true;
         serde_json::to_value(status).map_err(json_error)
     }
 
@@ -1472,6 +1763,7 @@ impl AppState {
             .await
             .map_err(matrix_error("Could not enable encryption recovery"))?;
         let status = build_security_status(active).await?;
+        active.dirty_security = true;
         Ok(json!({
             "recoveryKey": recovery_key,
             "status": status
@@ -1528,6 +1820,7 @@ impl AppState {
         let flow_id = request.flow_id().to_owned();
         active.verification = Some(ActiveVerification::new(flow_id, request, false));
         let status = build_security_status(active).await?;
+        active.dirty_security = true;
         serde_json::to_value(status).map_err(json_error)
     }
 
@@ -1548,6 +1841,7 @@ impl AppState {
             flow.message = Some("Verification accepted; waiting for the other device.".to_owned());
         }
         let status = build_security_status(active).await?;
+        active.dirty_security = true;
         serde_json::to_value(status).map_err(json_error)
     }
 
@@ -1585,6 +1879,7 @@ impl AppState {
             flow.message = Some("Verification rejected: codes did not match.".to_owned());
         }
         let status = build_security_status(active).await?;
+        active.dirty_security = true;
         serde_json::to_value(status).map_err(json_error)
     }
 
@@ -1609,6 +1904,7 @@ impl AppState {
         flow.state = "cancelled".to_owned();
         flow.message = Some("Verification cancelled.".to_owned());
         let status = build_security_status(active).await?;
+        active.dirty_security = true;
         serde_json::to_value(status).map_err(json_error)
     }
 
@@ -1617,6 +1913,7 @@ impl AppState {
         let active = inner.active_mut()?;
         active.verification = None;
         let status = build_security_status(active).await?;
+        active.dirty_security = true;
         serde_json::to_value(status).map_err(json_error)
     }
 
@@ -1722,7 +2019,17 @@ impl Inner {
         Ok(self.session.as_mut().expect("checked above"))
     }
 
-    async fn restore_saved_session(&mut self) -> Result<(), AppError> {
+    async fn restore_saved_session(
+        &mut self,
+        handle: &Arc<Mutex<Inner>>,
+        emitter: &EventEmitter,
+        wake: &Arc<Notify>,
+    ) -> Result<(), AppError> {
+        if self.pending_oauth.is_some() || self.pending_sso.is_some() {
+            return Err(AppError::Auth(
+                "A browser sign-in is already in progress".to_owned(),
+            ));
+        }
         let metadata = self.metadata()?.ok_or(AppError::NotConfigured)?;
         let data_dir = self.data_dir.clone();
         let account_dir = self.account_dir();
@@ -1757,7 +2064,16 @@ impl Inner {
                 .restore_session(session, RoomLoadSettings::default())
                 .await
                 .map_err(matrix_error("Could not restore the Matrix OAuth session"))?;
-            self.install_session(client, metadata, AuthKind::OAuth, material, &account_dir);
+            self.install_session(
+                handle,
+                emitter,
+                wake,
+                client,
+                metadata,
+                AuthKind::OAuth,
+                material,
+                &account_dir,
+            );
         } else {
             let session: MatrixSession = serde_json::from_slice(&plaintext)
                 .map_err(|_| AppError::Vault("Saved session is invalid".to_owned()))?;
@@ -1768,17 +2084,35 @@ impl Inner {
                     "Saved session does not match the configured account".to_owned(),
                 ));
             }
+            let auth_kind = if metadata.auth_kind == "sso" {
+                AuthKind::Sso
+            } else {
+                AuthKind::Matrix
+            };
             client
                 .restore_session(session)
                 .await
                 .map_err(matrix_error("Could not restore the Matrix session"))?;
-            self.install_session(client, metadata, AuthKind::Matrix, material, &account_dir);
+            self.install_session(
+                handle,
+                emitter,
+                wake,
+                client,
+                metadata,
+                auth_kind,
+                material,
+                &account_dir,
+            );
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn install_session(
         &mut self,
+        handle: &Arc<Mutex<Inner>>,
+        emitter: &EventEmitter,
+        wake: &Arc<Notify>,
         client: Client,
         metadata: AccountMetadata,
         auth_kind: AuthKind,
@@ -1795,6 +2129,8 @@ impl Inner {
             metadata.user_id.clone(),
             incoming_verifications.clone(),
         );
+        let pending_uploads = Arc::new(Mutex::new(HashMap::new()));
+        client.send_queue().enable_upload_progress(true);
         let tasks = vec![
             spawn_sync_task(client.clone(), connection.clone()),
             spawn_token_persistence_task(
@@ -1803,6 +2139,19 @@ impl Inner {
                 metadata.clone(),
                 auth_kind,
                 material,
+            ),
+            spawn_event_pump(
+                handle.clone(),
+                emitter.clone(),
+                wake.clone(),
+                client.clone(),
+            ),
+            spawn_attachment_task(
+                client.clone(),
+                pending_uploads.clone(),
+                emitter.clone(),
+                handle.clone(),
+                wake.clone(),
             ),
         ];
         self.session = Some(ActiveSession {
@@ -1817,7 +2166,12 @@ impl Inner {
             avatar_lookup_done: false,
             live_observers: HashMap::new(),
             location_lines: HashMap::new(),
+            pending_uploads,
+            dirty_rooms: true,
+            dirty_timelines: HashSet::new(),
+            dirty_security: true,
         });
+        wake.notify_one();
     }
 }
 
@@ -1827,6 +2181,13 @@ impl ActiveSession {
             task.abort();
         }
         self.open_timelines.clear();
+        self.dirty_timelines.clear();
+    }
+
+    fn mark_room_dirty(&mut self, room_id: &str) {
+        if self.open_timelines.contains_key(room_id) {
+            self.dirty_timelines.insert(room_id.to_owned());
+        }
     }
 }
 
@@ -2242,6 +2603,84 @@ async fn abort_pending_oauth(inner: &Inner, pending: PendingOAuth) {
     vault::clear_material(&inner.data_dir);
 }
 
+async fn perform_sso_start(
+    server: &str,
+    homeserver: Option<&str>,
+    redirect_uri: Url,
+    account_dir: &Path,
+    cache_dir: &Path,
+    material: VaultMaterial,
+) -> Result<(PendingSso, String), AppError> {
+    use matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType;
+
+    let target = match homeserver {
+        Some(url) => ClientTarget::Homeserver(url),
+        None => ClientTarget::ServerOrUrl(server),
+    };
+    let client = build_client(target, account_dir, cache_dir, &material.store_key).await?;
+    let login_types = client
+        .matrix_auth()
+        .get_login_types()
+        .await
+        .map_err(|error| {
+            AppError::Auth(format!(
+                "Could not query sign-in methods: {}",
+                sanitize_error(&error.to_string())
+            ))
+        })?;
+    if !login_types
+        .flows
+        .iter()
+        .any(|flow| matches!(flow, LoginType::Sso(_)))
+    {
+        return Err(AppError::Auth(
+            "This homeserver does not advertise legacy SSO sign-in".to_owned(),
+        ));
+    }
+    let url = client
+        .matrix_auth()
+        .get_sso_login_url(redirect_uri.as_str(), None)
+        .await
+        .map_err(|error| {
+            AppError::Auth(format!(
+                "Could not start SSO sign-in: {}",
+                sanitize_error(&error.to_string())
+            ))
+        })?;
+    let flow_id = random_flow_id();
+    Ok((
+        PendingSso {
+            flow_id,
+            client,
+            redirect_uri,
+            material,
+        },
+        url,
+    ))
+}
+
+async fn abort_pending_sso(inner: &Inner, _pending: PendingSso) {
+    cleanup_account_dirs(&inner.data_dir);
+    vault::clear_material(&inner.data_dir);
+}
+
+fn validate_callback_url(callback_url: &str, redirect_uri: &Url) -> Result<Url, AppError> {
+    let callback = Url::parse(callback_url)
+        .map_err(|_| AppError::InvalidParams("Invalid sign-in callback URL".to_owned()))?;
+    if callback.scheme() != redirect_uri.scheme()
+        || callback.host_str() != redirect_uri.host_str()
+        || callback.port() != redirect_uri.port()
+        || callback.path() != redirect_uri.path()
+        || callback.username() != ""
+        || callback.password().is_some()
+    {
+        return Err(AppError::InvalidParams(
+            "Sign-in callback does not match the redirect".to_owned(),
+        ));
+    }
+    Ok(callback)
+}
+
 fn persist_account(
     data_dir: &Path,
     account_dir: &Path,
@@ -2324,6 +2763,409 @@ fn spawn_sync_task(client: Client, connection: Arc<AtomicU8>) -> JoinHandle<()> 
     })
 }
 
+fn spawn_event_pump(
+    inner: Arc<Mutex<Inner>>,
+    emitter: EventEmitter,
+    wake: Arc<Notify>,
+    client: Client,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut room_updates = client.subscribe_to_all_room_updates();
+        let mut last_status: Option<Value> = None;
+        let mut last_rooms: Option<Value> = None;
+        let mut last_security: Option<Value> = None;
+        let mut last_shares: Option<Value> = None;
+        let mut last_timelines: HashMap<String, Value> = HashMap::new();
+        let mut last_security_check = Instant::now();
+        let mut last_live_check = Instant::now();
+        loop {
+            tokio::select! {
+                update = room_updates.recv() => {
+                    match update {
+                        Ok(updates) => {
+                            let mut guard = inner.lock().await;
+                            if let Some(active) = guard.session.as_mut() {
+                                active.dirty_rooms = true;
+                                active.dirty_security = true;
+                                for room_id in updates.iter_all_room_ids() {
+                                    active.mark_room_dirty(room_id.as_str());
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let mut guard = inner.lock().await;
+                            if let Some(active) = guard.session.as_mut() {
+                                active.dirty_rooms = true;
+                                active.dirty_security = true;
+                                let open_ids: Vec<String> =
+                                    active.open_timelines.keys().cloned().collect();
+                                active.dirty_timelines.extend(open_ids);
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+
+            let mut emits: Vec<(&'static str, Value)> = Vec::new();
+            {
+                let mut guard = inner.lock().await;
+                let status = guard.status();
+                let status_changed = match serde_json::to_value(&status) {
+                    Ok(value) => {
+                        let changed = last_status.as_ref() != Some(&value);
+                        if changed {
+                            emits.push(("event.status", json!({ "status": value.clone() })));
+                            last_status = Some(value);
+                        }
+                        changed
+                    }
+                    Err(_) => false,
+                };
+                match guard.session.as_mut() {
+                    None => {
+                        last_timelines.clear();
+                        let empty_rooms = json!({ "connection": "offline", "rooms": [] });
+                        if last_rooms.as_ref() != Some(&empty_rooms) {
+                            emits.push(("event.rooms", empty_rooms.clone()));
+                            last_rooms = Some(empty_rooms);
+                        }
+                        if last_security.as_ref() != Some(&Value::Null) {
+                            emits.push(("event.security", json!({ "security": Value::Null })));
+                            last_security = Some(Value::Null);
+                        }
+                        let empty_shares = json!({ "shares": [] });
+                        if last_shares.as_ref() != Some(&empty_shares) {
+                            emits.push(("event.liveLocations", empty_shares.clone()));
+                            last_shares = Some(empty_shares);
+                        }
+                    }
+                    Some(active) => {
+                        if status_changed {
+                            active.dirty_rooms = true;
+                        }
+                        if active.dirty_rooms {
+                            active.dirty_rooms = false;
+                            let rooms = room_summaries(&active.client).await;
+                            let payload = json!({
+                                "connection": connection_name(&active.connection),
+                                "rooms": rooms,
+                            });
+                            if last_rooms.as_ref() != Some(&payload) {
+                                emits.push(("event.rooms", payload.clone()));
+                                last_rooms = Some(payload);
+                            }
+                        }
+                        if active.dirty_security
+                            || last_security_check.elapsed() >= Duration::from_secs(2)
+                        {
+                            active.dirty_security = false;
+                            last_security_check = Instant::now();
+                            if let Ok(status) = build_security_status(active).await
+                                && let Ok(value) = serde_json::to_value(&status)
+                            {
+                                let payload = json!({ "security": value });
+                                if last_security.as_ref() != Some(&payload) {
+                                    emits.push(("event.security", payload.clone()));
+                                    last_security = Some(payload);
+                                }
+                            }
+                        }
+                        if last_live_check.elapsed() >= Duration::from_secs(4) {
+                            last_live_check = Instant::now();
+                            let shares = collect_live_locations(active).await;
+                            let payload = json!({ "shares": shares });
+                            if last_shares.as_ref() != Some(&payload) {
+                                emits.push(("event.liveLocations", payload.clone()));
+                                last_shares = Some(payload);
+                            }
+                        }
+                        let dirty_timelines: Vec<String> = active.dirty_timelines.drain().collect();
+                        let own_user_id = active.client.user_id().map(ToOwned::to_owned);
+                        for room_id in dirty_timelines {
+                            if let Some(open) = active.open_timelines.get(&room_id)
+                                && let Ok(snapshot) =
+                                    snapshot_from_timeline(open, own_user_id.as_deref()).await
+                                && let Ok(value) = serde_json::to_value(&snapshot)
+                            {
+                                let payload = json!({ "timeline": value });
+                                if last_timelines.get(&room_id) != Some(&payload) {
+                                    emits.push(("event.timeline", payload.clone()));
+                                    last_timelines.insert(room_id, payload);
+                                }
+                            } else if !active.open_timelines.contains_key(&room_id) {
+                                last_timelines.remove(&room_id);
+                            }
+                        }
+                    }
+                }
+            }
+            for (method, params) in emits {
+                emitter.emit(method, params);
+            }
+        }
+    })
+}
+
+fn spawn_attachment_task(
+    client: Client,
+    uploads: Arc<Mutex<HashMap<String, PendingUpload>>>,
+    emitter: EventEmitter,
+    inner: Arc<Mutex<Inner>>,
+    wake: Arc<Notify>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut updates = client.send_queue().subscribe();
+        loop {
+            match updates.recv().await {
+                Ok(SendQueueUpdate { room_id, update }) => {
+                    let room_id_text = room_id.to_string();
+                    {
+                        let mut guard = inner.lock().await;
+                        if let Some(active) = guard.session.as_mut() {
+                            active.mark_room_dirty(&room_id_text);
+                        }
+                    }
+                    wake.notify_one();
+                    match update {
+                        RoomSendQueueUpdate::MediaUpload {
+                            related_to,
+                            progress,
+                            ..
+                        } => {
+                            if let Some(upload) = find_upload(&uploads, &related_to).await {
+                                let total = if progress.total > 0 {
+                                    progress.total as u64
+                                } else {
+                                    upload.total_bytes
+                                };
+                                let current = (progress.current as u64).min(total);
+                                emit_attachment_progress(
+                                    &emitter,
+                                    &upload.upload_id,
+                                    &upload.room_id,
+                                    &upload.file_name,
+                                    "uploading",
+                                    current,
+                                    total,
+                                    None,
+                                );
+                            }
+                        }
+                        RoomSendQueueUpdate::NewLocalEvent(echo) => {
+                            if let Some(upload) = find_upload(&uploads, &echo.transaction_id).await
+                            {
+                                emit_attachment_progress(
+                                    &emitter,
+                                    &upload.upload_id,
+                                    &upload.room_id,
+                                    &upload.file_name,
+                                    "sending",
+                                    upload.total_bytes,
+                                    upload.total_bytes,
+                                    None,
+                                );
+                            }
+                        }
+                        RoomSendQueueUpdate::RetryEvent { transaction_id } => {
+                            if let Some(upload) = find_upload(&uploads, &transaction_id).await {
+                                emit_attachment_progress(
+                                    &emitter,
+                                    &upload.upload_id,
+                                    &upload.room_id,
+                                    &upload.file_name,
+                                    "retrying",
+                                    0,
+                                    upload.total_bytes,
+                                    None,
+                                );
+                            }
+                        }
+                        RoomSendQueueUpdate::SentEvent { transaction_id, .. } => {
+                            if let Some(upload) = take_upload(&uploads, &transaction_id).await {
+                                emit_attachment_progress(
+                                    &emitter,
+                                    &upload.upload_id,
+                                    &upload.room_id,
+                                    &upload.file_name,
+                                    "done",
+                                    upload.total_bytes,
+                                    upload.total_bytes,
+                                    None,
+                                );
+                            }
+                        }
+                        RoomSendQueueUpdate::SendError {
+                            transaction_id,
+                            error,
+                            ..
+                        } => {
+                            if let Some(upload) = take_upload(&uploads, &transaction_id).await {
+                                let message = sanitize_error(&error.to_string());
+                                emit_attachment_progress(
+                                    &emitter,
+                                    &upload.upload_id,
+                                    &upload.room_id,
+                                    &upload.file_name,
+                                    "failed",
+                                    upload.total_bytes,
+                                    upload.total_bytes,
+                                    Some(&message),
+                                );
+                            }
+                        }
+                        RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
+                            if let Some(upload) = take_upload(&uploads, &transaction_id).await {
+                                emit_attachment_progress(
+                                    &emitter,
+                                    &upload.upload_id,
+                                    &upload.room_id,
+                                    &upload.file_name,
+                                    "cancelled",
+                                    upload.total_bytes,
+                                    upload.total_bytes,
+                                    None,
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+async fn find_upload(
+    uploads: &Mutex<HashMap<String, PendingUpload>>,
+    transaction_id: &OwnedTransactionId,
+) -> Option<PendingUpload> {
+    let guard = uploads.lock().await;
+    guard
+        .values()
+        .find(|upload| upload.transaction_id == *transaction_id)
+        .cloned()
+}
+
+async fn take_upload(
+    uploads: &Mutex<HashMap<String, PendingUpload>>,
+    transaction_id: &OwnedTransactionId,
+) -> Option<PendingUpload> {
+    let mut guard = uploads.lock().await;
+    let key = guard
+        .iter()
+        .find(|(_, upload)| upload.transaction_id == *transaction_id)
+        .map(|(key, _)| key.clone())?;
+    guard.remove(&key)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_attachment_progress(
+    emitter: &EventEmitter,
+    upload_id: &str,
+    room_id: &str,
+    file_name: &str,
+    phase: &str,
+    current: u64,
+    total: u64,
+    message: Option<&str>,
+) {
+    let percent = if total > 0 {
+        ((current.min(total) as f64 / total as f64) * 100.0).round() as u32
+    } else if phase == "done" {
+        100
+    } else {
+        0
+    };
+    let mut params = json!({
+        "uploadId": upload_id,
+        "roomId": room_id,
+        "fileName": file_name,
+        "phase": phase,
+        "current": current,
+        "total": total,
+        "percent": percent,
+    });
+    if let Some(message) = message {
+        params["message"] = json!(message);
+    }
+    emitter.emit("event.attachment", params);
+}
+
+async fn collect_live_locations(active: &mut ActiveSession) -> Vec<LiveLocationShare> {
+    let rooms = active.client.rooms();
+    let joined: Vec<_> = rooms
+        .into_iter()
+        .filter(|room| room.state() == RoomState::Joined)
+        .collect();
+    let joined_ids: HashSet<String> = joined
+        .iter()
+        .map(|room| room.room_id().to_string())
+        .collect();
+    active
+        .live_observers
+        .retain(|room_id, _| joined_ids.contains(room_id));
+    for room in &joined {
+        let room_id = room.room_id().to_string();
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            active.live_observers.entry(room_id)
+        {
+            let observer = room.live_locations_observer().await;
+            slot.insert(observer);
+        }
+    }
+    let mut shares = Vec::new();
+    for (room_id, observer) in &active.live_observers {
+        let Ok(parsed_room_id) = RoomId::parse(room_id) else {
+            continue;
+        };
+        let Some(room) = active.client.get_room(&parsed_room_id) else {
+            continue;
+        };
+        let (current, _stream) = observer.subscribe();
+        for share in current.iter() {
+            let name = room
+                .get_member_no_sync(&share.user_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|member| member.display_name().map(str::to_owned))
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| share.user_id.to_string());
+            let (geo_uri, fix_ms) = match &share.last_location {
+                Some(last) => (
+                    Some(last.location.uri.clone()),
+                    i64::from(last.ts.0).max(0) as u64,
+                ),
+                None => (None, 0),
+            };
+            shares.push(LiveLocationShare {
+                user_id: share.user_id.to_string(),
+                name,
+                start_ms: i64::from(share.beacon_info.ts.0).max(0) as u64,
+                timeout_ms: share
+                    .beacon_info
+                    .timeout
+                    .as_millis()
+                    .min(u128::from(u64::MAX)) as u64,
+                geo_uri,
+                fix_ms,
+            });
+            if shares.len() >= 200 {
+                break;
+            }
+        }
+        if shares.len() >= 200 {
+            break;
+        }
+    }
+    shares
+}
+
 fn spawn_token_persistence_task(
     client: Client,
     account_dir: PathBuf,
@@ -2335,7 +3177,7 @@ fn spawn_token_persistence_task(
         let mut changes = client.subscribe_to_session_changes();
         while let Ok(SessionChange::TokensRefreshed) = changes.recv().await {
             let plaintext = match auth_kind {
-                AuthKind::Matrix => client
+                AuthKind::Matrix | AuthKind::Sso => client
                     .matrix_auth()
                     .session()
                     .and_then(|session| serde_json::to_vec(&session).ok()),
@@ -3631,7 +4473,7 @@ impl From<&AppError> for ProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::Request;
+    use crate::protocol::{EventEmitter, Request, SharedWriter};
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -3703,6 +4545,10 @@ mod tests {
         assert!(capabilities.contains("auth.oauthStart"));
         assert!(capabilities.contains("auth.oauthFinish"));
         assert!(capabilities.contains("auth.oauthCancel"));
+        assert!(capabilities.contains("auth.ssoStart"));
+        assert!(capabilities.contains("auth.ssoFinish"));
+        assert!(capabilities.contains("auth.ssoCancel"));
+        assert!(capabilities.contains("attachment.cancel"));
         assert!(capabilities.contains("room.join"));
         assert!(capabilities.contains("room.invite"));
         assert!(capabilities.contains("room.acceptInvite"));
@@ -3897,6 +4743,90 @@ mod tests {
         assert_eq!(fallback_mime, mime::APPLICATION_OCTET_STREAM);
         assert!(fallback_thumbnail.is_none());
         assert!(matches!(fallback_info, AttachmentInfo::File(_)));
+    }
+
+    #[test]
+    fn sign_in_callbacks_must_match_the_loopback_redirect() {
+        let redirect = validate_loopback_redirect("http://127.0.0.1:43210/callback").unwrap();
+        let callback =
+            validate_callback_url("http://127.0.0.1:43210/callback?loginToken=abc", &redirect)
+                .unwrap();
+        assert_eq!(callback.query(), Some("loginToken=abc"));
+        assert!(
+            validate_callback_url("http://127.0.0.1:43211/callback?loginToken=abc", &redirect)
+                .is_err()
+        );
+        assert!(validate_callback_url("https://127.0.0.1:43210/callback", &redirect).is_err());
+        assert!(validate_callback_url("not a url", &redirect).is_err());
+    }
+
+    #[test]
+    fn invalid_attachment_upload_ids_are_rejected_before_network_access() {
+        let directory = tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let state = AppState::new(directory.path().to_path_buf()).unwrap();
+        let short = runtime
+            .block_on(state.dispatch(&request("attachment.cancel", json!({ "uploadId": "abc" }))));
+        assert_eq!(short["error"]["code"], -32602);
+        let bad = runtime.block_on(state.dispatch(&request(
+            "attachment.cancel",
+            json!({ "uploadId": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" }),
+        )));
+        assert_eq!(bad["error"]["code"], -32602);
+    }
+
+    struct BufferWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for BufferWriter {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn attachment_progress_notifications_carry_progress_and_sequence() {
+        let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer: SharedWriter = Arc::new(std::sync::Mutex::new(Box::new(BufferWriter(
+            buffer.clone(),
+        ))));
+        let emitter = EventEmitter::new(writer);
+        emit_attachment_progress(
+            &emitter,
+            "0123456789abcdef0123456789abcdef",
+            "!ops:example.org",
+            "photo.png",
+            "uploading",
+            512,
+            1024,
+            None,
+        );
+        let text = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["method"], "event.attachment");
+        assert_eq!(line["params"]["sequence"], 1);
+        assert_eq!(line["params"]["phase"], "uploading");
+        assert_eq!(line["params"]["percent"], 50);
+        assert!(line["params"].get("message").is_none());
+    }
+
+    #[test]
+    fn malicious_or_oversized_media_bytes_are_rejected_safely() {
+        assert!(check_media_size(&[]).is_err());
+        assert!(check_media_size(b"ok").is_ok());
+        assert!(decode_bounded_image(&[], 16 * 1024 * 1024).is_none());
+        assert!(decode_bounded_image(b"not an image", 16 * 1024 * 1024).is_none());
+        let source = image::RgbaImage::from_pixel(128, 128, image::Rgba([10, 20, 30, 255]));
+        let mut encoded = Cursor::new(Vec::new());
+        source
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        assert!(decode_bounded_image(encoded.get_ref(), 1024 * 1024).is_some());
+        assert!(decode_bounded_image(encoded.get_ref(), 16).is_none());
     }
 
     #[test]

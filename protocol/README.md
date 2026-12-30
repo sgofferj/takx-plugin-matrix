@@ -6,9 +6,26 @@ stdin/stdout. stdout is reserved for protocol messages; logs go to stderr.
 Protocol name: `takx-matrix/1`.
 
 The sidecar is launched with `--data-dir <user-vfs-matrix-directory>`. Requests are currently limited
-to 60 KiB in Java and request frames to 64 KiB in Rust. Responses are capped at 2 MiB by the Java
-reader (large enough for timeline snapshots with formatted text); the sidecar returns an error for
-oversized request frames. Protocol schemas and golden fixtures live under `protocol/v1/`.
+to 60 KiB in Java and request frames to 64 KiB in Rust. Responses and notifications are capped at
+2 MiB per frame by the Java reader (large enough for timeline snapshots with formatted text); the
+sidecar returns an error for oversized request frames. Protocol schemas and golden fixtures live
+under `protocol/v1/`.
+
+The sidecar streams JSON-RPC 2.0 notifications (messages without `id`) on stdout in addition to
+request responses. Every notification carries a monotonically increasing `sequence` integer in
+`params`:
+
+- `event.status` → `{status}` when the session/connection status changes.
+- `event.rooms` → `{connection, rooms}` when room summaries or connection state change.
+- `event.timeline` → `{timeline}` when an open room's timeline snapshot changes.
+- `event.security` → `{security}` when verification/recovery status changes (or `null` when signed out).
+- `event.liveLocations` → `{shares}` when active live-location shares change.
+- `event.attachment` → `{uploadId, roomId, fileName, phase, current, total, percent, message?}` as an
+  attachment upload progresses (`queued`, `uploading`, `sending`, `retrying`, `done`, `failed`,
+  `cancelled`).
+
+The sidecar emits events only while a session is authenticated. The Java IPC client demultiplexes
+notifications from request responses by `id`; the UI no longer polls read methods periodically.
 
 ## Implemented methods
 
@@ -31,6 +48,13 @@ oversized request frames. Protocol schemas and golden fixtures live under `proto
 - `auth.oauthFinish` `{flowId, callbackUrl}` → validate the loopback callback, finish the
   authorization-code/PKCE exchange, persist the OAuth session client ID and tokens, and start sync.
 - `auth.oauthCancel` `{flowId}` → abort the pending OAuth flow and remove temporary login data.
+- `auth.ssoStart` `{server, redirectUri, homeserver?}` → legacy Matrix SSO fallback for homeservers
+  that advertise `m.login.sso` but do not support native OAuth/MAS. Returns `{flowId, url}` after
+  verifying the login flows; uses the same loopback redirect validation as OAuth.
+- `auth.ssoFinish` `{flowId, callbackUrl}` → validate the loopback callback with `loginToken`,
+  complete `m.login.token`-style SSO login, persist the encrypted Matrix session (`authKind: "sso"`),
+  and start sync.
+- `auth.ssoCancel` `{flowId}` → abort the pending legacy SSO flow and remove temporary login data.
 - `session.unlock` `{}` → retry restoring the saved session from its encrypted vault.
 - `session.logout` → best-effort server logout, abort background tasks, and delete local account data
   including the session key material and cached avatars.
@@ -83,10 +107,14 @@ data directory and refuses to start a second writer for the same account.
   item in the open room timeline (key 1–64 printable characters).
 - `room.sendAttachment` `{roomId, path, caption?, location?}` → queue an image or file attachment
   from a local regular file path (max 50 MiB; caption max 16,000 characters; optional `location`
-  uses the same room rule and `fi.opendefence.location` extra content as `room.sendText`). Images
-  (decodable PNG/JPEG/GIF) are sent as `m.image` with generated 320 px PNG thumbnails; other files
-  use `m.file`/audio/video based on extension. Uploads go through the SDK persistent send queue and
-  are encrypted in E2EE rooms.
+  uses the same room rule and `fi.opendefence.location` extra content as `room.sendText`). Returns
+  `{queued: true, uploadId, fileName, totalBytes}` immediately after queueing; progress and terminal
+  states are streamed via `event.attachment`. Images (decodable PNG/JPEG/GIF) are sent as `m.image`
+  with generated 320 px PNG thumbnails; other files use `m.file`/audio/video based on extension.
+  Uploads go through the SDK persistent send queue and are encrypted in E2EE rooms.
+- `attachment.cancel` `{uploadId}` → abort a queued attachment upload in the SDK send queue; returns
+  `{cancelled: true|false}` (`false` if the upload already finished or is unknown). A successful
+  cancel emits a terminal `event.attachment` with phase `cancelled`.
 - `room.mapItemCot` `{roomId, itemId}` → return `{cot}` with the raw `fi.opendefence.cot` XML
   (≤16 KiB) for an open room's map-item message. Used only when the user explicitly taps
   “On map”; the XML is untrusted and validated/sanitized by the Java policy before internal import.
@@ -102,8 +130,9 @@ data directory and refuses to start a second writer for the same account.
 
 Matrix event identifiers are capped by the SDK/Rust model. Timeline bodies are returned as plain text
 plus optional sanitized `formattedBody` HTML; the Java UI renders only a small whitelisted subset
-with clickable http/https/mailto links and never hands HTML to Swing. The Java UI currently polls
-these read methods rather than receiving pushed notifications.
+with clickable http/https/mailto links and never hands HTML to Swing. The read methods remain
+available for initial snapshots and explicit refreshes; ongoing changes arrive as the streamed
+notifications listed above.
 
 ### Security and verification
 

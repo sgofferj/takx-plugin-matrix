@@ -11,14 +11,16 @@ this is not yet a complete Matrix client.
 
 - **Secure Matrix chat inside TAKX** — a dedicated Matrix workspace, separate from TAKX
   chat/GeoChat, with encrypted rooms, direct messages, invites, reactions and attachments.
-- **Sign in with your existing Matrix account** — password or browser OAuth (MAS); the session is
-  restored on launch and protected by the OS credential store. Raw passwords are never saved.
+- **Sign in with your existing Matrix account** — password or browser sign-in (native OAuth/MAS,
+  automatically falling back to legacy Matrix SSO); the session is restored on launch and protected
+  by the OS credential store. Raw passwords are never saved.
 - **End-to-end encryption by default** — device verification (SAS emoji), recovery-key restore and
   one-time recovery-key setup are built in.
 - **Two ways to work** — Element-style combined room list and chat, or TAKX-style dockable chat
   panels alongside the map, with open rooms and window positions restored.
-- **Attachments and shared content** — send images and files (up to 50 MiB) with previews,
-  captions and Save/Open actions; safely render formatted Matrix messages and clickable links.
+- **Attachments and shared content** — send images and files (up to 50 MiB) with live upload
+  progress/cancel, previews, captions and Save/Open actions; safely render formatted Matrix messages
+  and clickable links.
 - **Notifications** — optional TAKX notification for new messages in other rooms.
 - **Optional OpenDefence map sharing (off by default)** — compatible with the OpenDefence Matrix
   ATAK plugin for exchanging map items (CoT) and locations with users on the same homeserver.
@@ -97,8 +99,9 @@ operator. Treat this as a **potential unauthorized data-egress vector** and appl
   Element-style combined and TAKX-style room-list/dockable-chat interface modes
 - Neutral empty startup pane until the sidecar reports account/session status
 - Password sign-in and browser OAuth 2.0 through MAS with dynamic client registration, PKCE,
-  loopback callback, and refresh-token rotation; the raw password is used only for login and never
-  persisted
+  loopback callback, and refresh-token rotation; homeservers without native OAuth automatically
+  fall back to legacy Matrix SSO (`m.login.sso`/`loginToken`); the raw password is used only for
+  login and never persisted
 - Login defaults and a selectable TAK-server list are discovered from all configured TAK servers:
   service labels (`tak.`, `mtls.`, etc.) are stripped, deployment parent domains are walked, and
   parallel probes check `.well-known/matrix/client`, direct `/_matrix/client/versions` homeserver
@@ -132,11 +135,11 @@ operator. Treat this as a **potential unauthorized data-egress vector** and appl
   known geometry, and try to restore them after sign-in/restart
 - Text sending through the Matrix SDK send queue; sending/sent/failed states in the timeline
 - Attachment handling: send images and arbitrary files (up to 50 MiB) from the composer with an
-  optional caption; images are sent as `m.image` with safely generated 320 px thumbnails, other
-  files as `m.file`/audio/video events. Received images show bounded 360 px sidecar-generated PNG
-  previews inline; image/file/audio/video messages show filename, MIME/size metadata and Save/Open
-  actions that download decrypted media through the sidecar; Open requires confirmation and uses
-  the system application
+  optional caption, live upload progress and Cancel; images are sent as `m.image` with safely
+  generated 320 px thumbnails, other files as `m.file`/audio/video events. Received images show
+  bounded 360 px sidecar-generated PNG previews inline; image/file/audio/video messages show
+  filename, MIME/size metadata and Save/Open actions that download decrypted media through the
+  sidecar; Open requires confirmation and uses the system application
 - E2EE status, cross-signing/recovery status, SAS device verification with bundled Twemoji
   emoji/decimals graphics, incoming request accept/decline, recovery-key restore, and one-time
   recovery-key setup display; verification is hidden once the device is verified and cross-signing
@@ -158,9 +161,10 @@ operator. Treat this as a **potential unauthorized data-egress vector** and appl
   incoming messages show a clickable coordinate chip that centers the TAKX globe
 - Element X live locations: sidecar observes MSC3489 shares through the Rust SDK; TAKX applies the
   ODMatrix policy (same homeserver, not you/TAK contact, live, fix ≤10 minutes, valid geo URI,
-  ≤100 markers, 5 s polling) and shows friendly ground markers via the internal CoT receiver only;
-  markers are removed when the share ends, rooms are left, or you sign out
-- Background sync with reconnect/error status
+  ≤100 markers, streamed from the sidecar) and shows friendly ground markers via the internal CoT
+  receiver only; markers are removed when the share ends, rooms are left, or you sign out
+- Background sync with reconnect/error status; streamed sidecar events push status, room list,
+  open timelines, security status, live locations and attachment progress to the UI without polling
 - Linux x86_64 and Windows x86_64 sidecar builds and CI checks (fmt, clippy, tests, release
   executable artifacts); Gradle assembles platform-specific plugin release archives
 - Unsigned CIV TAKX plugin jars (signing is not currently required for CIV plugins)

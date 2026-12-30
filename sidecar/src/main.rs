@@ -4,8 +4,9 @@
 use std::io::{self, BufReader, BufWriter};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 
-use takx_matrixd::protocol::{self, Request};
+use takx_matrixd::protocol::{self, EventEmitter, Request, SharedWriter};
 use takx_matrixd::service::AppState;
 
 #[tokio::main]
@@ -17,7 +18,8 @@ async fn main() -> ExitCode {
             return ExitCode::from(64);
         }
     };
-    let state = match AppState::new(data_dir) {
+    let writer: SharedWriter = Arc::new(Mutex::new(Box::new(BufWriter::new(io::stdout()))));
+    let state = match AppState::with_events(data_dir, EventEmitter::new(writer.clone())) {
         Ok(state) => state,
         Err(error) => {
             eprintln!("could not initialize Matrix data directory: {error}");
@@ -27,9 +29,7 @@ async fn main() -> ExitCode {
     state.initialize().await;
 
     let stdin = io::stdin();
-    let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
-    let mut writer = BufWriter::new(stdout.lock());
 
     loop {
         let frame = match protocol::read_frame(&mut reader) {
@@ -42,7 +42,7 @@ async fn main() -> ExitCode {
                     protocol::PARSE_ERROR,
                     "invalid or oversized protocol frame",
                 );
-                if let Err(write_error) = protocol::write_response(&mut writer, &response) {
+                if let Err(write_error) = write_shared(&writer, &response) {
                     eprintln!("protocol output error: {write_error}");
                 }
                 return ExitCode::from(2);
@@ -57,7 +57,7 @@ async fn main() -> ExitCode {
                     protocol::PARSE_ERROR,
                     "request is not valid JSON-RPC",
                 );
-                if let Err(error) = protocol::write_response(&mut writer, &response) {
+                if let Err(error) = write_shared(&writer, &response) {
                     eprintln!("protocol output error: {error}");
                     return ExitCode::from(3);
                 }
@@ -66,7 +66,7 @@ async fn main() -> ExitCode {
         };
 
         if let Some(outcome) = protocol::handle_system_request(&request) {
-            if let Err(error) = protocol::write_response(&mut writer, &outcome.response) {
+            if let Err(error) = write_shared(&writer, &outcome.response) {
                 eprintln!("protocol output error: {error}");
                 return ExitCode::from(3);
             }
@@ -77,11 +77,19 @@ async fn main() -> ExitCode {
         }
 
         let response = state.dispatch(&request).await;
-        if let Err(error) = protocol::write_response(&mut writer, &response) {
+        if let Err(error) = write_shared(&writer, &response) {
             eprintln!("protocol output error: {error}");
             return ExitCode::from(3);
         }
     }
+}
+
+fn write_shared(writer: &SharedWriter, response: &serde_json::Value) -> io::Result<()> {
+    let mut guard = match writer.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    protocol::write_response(&mut **guard, response)
 }
 
 fn parse_data_dir() -> Result<PathBuf, String> {

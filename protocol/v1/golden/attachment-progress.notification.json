@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "method": "event.attachment",
+  "params": {
+    "sequence": 13,
+    "uploadId": "0123456789abcdef0123456789abcdef",
+    "roomId": "!ops:example.org",
+    "fileName": "photo.png",
+    "phase": "uploading",
+    "current": 524288,
+    "total": 1048576,
+    "percent": 50
+  }
+}

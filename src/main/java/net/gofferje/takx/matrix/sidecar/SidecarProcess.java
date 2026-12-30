@@ -15,13 +15,18 @@ import java.lang.invoke.MethodHandles;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
-/** A supervised request/response connection to one native Matrix sidecar process. */
-@SuppressWarnings("PMD.GuardLogStatement")
+/** A supervised request/response and event-notification connection to one native Matrix sidecar. */
+@SuppressWarnings({"PMD.GuardLogStatement", "PMD.AvoidCatchingGenericException"})
 public final class SidecarProcess implements AutoCloseable
 {
     private static final Logger LOG = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -31,12 +36,15 @@ public final class SidecarProcess implements AutoCloseable
     private final ObjectMapper mapper;
     private final Process process;
     private final BufferedWriter writer;
-    private final BlockingQueue<String> responses = new ArrayBlockingQueue<>(16);
+    private final Map<Long, CompletableFuture<JsonNode>> pendingRequests = new ConcurrentHashMap<>();
+    private final AtomicReference<Consumer<JsonNode>> notificationHandler = new AtomicReference<>();
+    private final AtomicReference<Runnable> closeHandler = new AtomicReference<>();
     private final Object requestLock = new Object();
     private final AtomicLong nextId = new AtomicLong();
     private final Thread responseReader;
     private final Thread errorReader;
     private volatile boolean closed;
+    private volatile boolean shuttingDown;
 
     private SidecarProcess(ObjectMapper mapper, Process process) throws IOException
     {
@@ -71,6 +79,16 @@ public final class SidecarProcess implements AutoCloseable
         return !closed && process.isAlive();
     }
 
+    public void setNotificationHandler(Consumer<JsonNode> handler)
+    {
+        notificationHandler.set(handler);
+    }
+
+    public void setCloseHandler(Runnable handler)
+    {
+        closeHandler.set(handler);
+    }
+
     public JsonNode request(String method, JsonNode params, Duration timeout)
         throws IOException, SidecarException
     {
@@ -95,42 +113,60 @@ public final class SidecarProcess implements AutoCloseable
             {
                 throw new SidecarException(-32600, "Request is too large");
             }
-            responses.clear();
-            writer.write(encodedRequest);
-            writer.newLine();
-            writer.flush();
-
-            final String line;
+            CompletableFuture<JsonNode> pending = new CompletableFuture<>();
+            pendingRequests.put(id, pending);
             try
             {
-                line = responses.poll(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            }
-            catch (InterruptedException e)
-            {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted waiting for Matrix sidecar", e);
-            }
-            if (line == null)
-            {
-                throw new IOException("Timed out waiting for Matrix sidecar response");
-            }
+                writer.write(encodedRequest);
+                writer.newLine();
+                writer.flush();
 
-            JsonNode response = mapper.readTree(line);
-            if (!"2.0".equals(response.path("jsonrpc").asText()) || response.path("id").asLong() != id)
-            {
-                throw new SidecarException("Invalid JSON-RPC response from Matrix sidecar");
+                JsonNode response;
+                try
+                {
+                    response = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+                }
+                catch (TimeoutException e)
+                {
+                    throw new IOException("Timed out waiting for Matrix sidecar response", e);
+                }
+                catch (InterruptedException e)
+                {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted waiting for Matrix sidecar", e);
+                }
+                catch (ExecutionException e)
+                {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof IOException io)
+                    {
+                        throw new IOException(io.getMessage(), e);
+                    }
+                    throw new IOException("Matrix sidecar request failed", e);
+                }
+
+                if (!"2.0".equals(response.path("jsonrpc").asText())
+                    || response.path("id").asLong() != id)
+                {
+                    throw new SidecarException("Invalid JSON-RPC response from Matrix sidecar");
+                }
+                JsonNode error = response.get("error");
+                if (error != null)
+                {
+                    throw new SidecarException(
+                        error.path("code").asInt(), error.path("message").asText("Sidecar error"));
+                }
+                JsonNode result = response.get("result");
+                if (result == null)
+                {
+                    throw new SidecarException("Matrix sidecar response has no result");
+                }
+                return result;
             }
-            JsonNode error = response.get("error");
-            if (error != null)
+            finally
             {
-                throw new SidecarException(error.path("code").asInt(), error.path("message").asText("Sidecar error"));
+                pendingRequests.remove(id);
             }
-            JsonNode result = response.get("result");
-            if (result == null)
-            {
-                throw new SidecarException("Matrix sidecar response has no result");
-            }
-            return result;
         }
     }
 
@@ -150,9 +186,9 @@ public final class SidecarProcess implements AutoCloseable
                 {
                     LOG.warn("Matrix sidecar exceeded the protocol response limit; stopping it");
                     process.destroyForcibly();
-                    return;
+                    break;
                 }
-                responses.put(line);
+                dispatchLine(line);
             }
         }
         catch (IOException e)
@@ -162,9 +198,97 @@ public final class SidecarProcess implements AutoCloseable
                 LOG.debug("Matrix sidecar stdout closed: {}", e.toString());
             }
         }
-        catch (InterruptedException e)
+        finally
         {
-            Thread.currentThread().interrupt();
+            failPendingRequests();
+            notifyClosed();
+        }
+    }
+
+    private void dispatchLine(String line)
+    {
+        final JsonNode message;
+        try
+        {
+            message = mapper.readTree(line);
+        }
+        catch (IOException e)
+        {
+            LOG.warn("Matrix sidecar emitted an invalid protocol frame: {}", e.getClass().getSimpleName());
+            return;
+        }
+        if (message == null || !message.isObject())
+        {
+            LOG.warn("Matrix sidecar emitted a non-object protocol frame");
+            return;
+        }
+        JsonNode method = message.get("method");
+        JsonNode id = message.get("id");
+        if (method != null && method.isTextual() && (id == null || id.isNull()))
+        {
+            dispatchNotification(message);
+            return;
+        }
+        if (id == null || !id.isIntegralNumber())
+        {
+            LOG.debug("Ignoring Matrix sidecar frame without a request id");
+            return;
+        }
+        CompletableFuture<JsonNode> pending = pendingRequests.remove(id.asLong());
+        if (pending != null)
+        {
+            pending.complete(message);
+        }
+    }
+
+    private void dispatchNotification(JsonNode notification)
+    {
+        Consumer<JsonNode> handler = notificationHandler.get();
+        if (handler == null)
+        {
+            return;
+        }
+        try
+        {
+            handler.accept(notification);
+        }
+        catch (RuntimeException e)
+        {
+            LOG.warn("Matrix sidecar notification handler failed: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    private void failPendingRequests()
+    {
+        IOException error = new IOException("Matrix sidecar is not running");
+        for (Long id : pendingRequests.keySet())
+        {
+            CompletableFuture<JsonNode> pending = pendingRequests.remove(id);
+            if (pending != null)
+            {
+                pending.completeExceptionally(error);
+            }
+        }
+    }
+
+    private void notifyClosed()
+    {
+        if (shuttingDown)
+        {
+            return;
+        }
+        Runnable handler = closeHandler.get();
+        if (handler == null)
+        {
+            return;
+        }
+        try
+        {
+            handler.run();
+        }
+        catch (RuntimeException e)
+        {
+            LOG.warn("Matrix sidecar close handler failed: {}", e.getClass().getSimpleName());
         }
     }
 
@@ -193,6 +317,7 @@ public final class SidecarProcess implements AutoCloseable
             {
                 return;
             }
+            shuttingDown = true;
             if (process.isAlive())
             {
                 try

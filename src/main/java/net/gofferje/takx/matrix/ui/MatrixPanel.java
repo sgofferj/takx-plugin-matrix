@@ -2,6 +2,7 @@ package net.gofferje.takx.matrix.ui;
 
 import net.gofferje.takx.matrix.BrowserLauncher;
 import net.gofferje.takx.matrix.MatrixWorkspaceController;
+import net.gofferje.takx.matrix.model.AttachmentProgress;
 import net.gofferje.takx.matrix.model.DiscoveredServer;
 import net.gofferje.takx.matrix.model.LiveLocationShare;
 import net.gofferje.takx.matrix.model.LocationFix;
@@ -34,6 +35,7 @@ import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JPasswordField;
+import javax.swing.JProgressBar;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
@@ -116,6 +118,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private static final int NOTICE_TIMEOUT_MS = 5_000;
     private static final int SCROLL_PAGINATION_THRESHOLD = 32;
     private static final int MAX_REACTION_LABEL_CHARS = 16;
+    private static final int MAX_UPLOAD_NAME_CHARS = 28;
     private static final int BYTES_PER_KIB = 1024;
     private static final long BYTES_PER_MIB = 1024L * 1024;
     private static final long BYTES_PER_GIB = BYTES_PER_MIB * 1024;
@@ -176,6 +179,10 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private final JButton attachButton = new JButton("Attach");
     private final JToggleButton locationButton = new JToggleButton(LOCATION_OFF);
     private final JButton sendButton = new JButton("Send");
+    private final JPanel uploadPanel = new JPanel(new BorderLayout(6, 0));
+    private final JLabel uploadLabel = new JLabel(" ");
+    private final JProgressBar uploadProgress = new JProgressBar(0, 100);
+    private final JButton cancelUploadButton = new JButton("Cancel");
     private final JButton securityButton = new JButton("Security");
     private final JButton settingsButton = new JButton("Settings");
     private final JButton logoutButton = new JButton("Sign out");
@@ -221,6 +228,7 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     private boolean updatingServerSelection;
     private boolean discoveryInitialized;
     private String currentCard = CARD_STARTUP;
+    private String activeUploadId;
 
     private record RoomListSnapshot(List<RoomSummary> rooms, String connection)
     {
@@ -572,7 +580,8 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
             "Matrix server name, homeserver URL, or MAS issuer URL");
         JLabel hint = new JLabel(
             "<html><body style='width: 220px'>Opens your Matrix authentication provider in the "
-                + "system web browser. No password is entered in TAKX.</body></html>");
+                + "system web browser, falling back to legacy Matrix SSO when native OAuth is "
+                + "unavailable. No password is entered in TAKX.</body></html>");
         hint.setForeground(palette.muted);
         hint.setFont(hint.getFont().deriveFont(11f));
         GridBagConstraints hintConstraints = new GridBagConstraints();
@@ -1008,7 +1017,26 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         composerActions.setOpaque(false);
         composerActions.add(attachButton);
         composerActions.add(locationButton);
-        wrapper.add(composerActions, BorderLayout.SOUTH);
+        uploadPanel.setOpaque(false);
+        uploadPanel.setVisible(false);
+        uploadLabel.setForeground(palette.muted);
+        uploadProgress.setStringPainted(true);
+        cancelUploadButton.addActionListener(event ->
+        {
+            if (controller != null && activeUploadId != null)
+            {
+                controller.cancelAttachment(activeUploadId);
+            }
+        });
+        UiPalette.styleSecondaryButton(cancelUploadButton, palette);
+        uploadPanel.add(uploadLabel, BorderLayout.WEST);
+        uploadPanel.add(uploadProgress, BorderLayout.CENTER);
+        uploadPanel.add(cancelUploadButton, BorderLayout.EAST);
+        JPanel bottom = new JPanel(new BorderLayout(0, 4));
+        bottom.setOpaque(false);
+        bottom.add(composerActions, BorderLayout.NORTH);
+        bottom.add(uploadPanel, BorderLayout.SOUTH);
+        wrapper.add(bottom, BorderLayout.SOUTH);
         return wrapper;
     }
 
@@ -1931,10 +1959,21 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
         composer.setText("");
         setComposerEnabled(false);
         mainCards.show(mainPanel, MAIN_EMPTY);
+        clearUploadProgress();
         if (chatOnly && closeSelfHandler != null)
         {
             closeSelfHandler.run();
         }
+    }
+
+    private void clearUploadProgress()
+    {
+        activeUploadId = null;
+        uploadProgress.setValue(0);
+        uploadLabel.setText(" ");
+        uploadPanel.setVisible(false);
+        uploadPanel.revalidate();
+        uploadPanel.repaint();
     }
 
     private void clearWorkspace()
@@ -2037,6 +2076,76 @@ public final class MatrixPanel extends JPanel implements MatrixWorkspaceControll
     public void onOAuthWaiting(boolean waiting)
     {
         setOAuthWaiting(waiting);
+    }
+
+    @Override
+    public void onAttachmentProgress(AttachmentProgress progress)
+    {
+        if (progress == null || progress.roomId() == null || selectedRoomId == null
+            || !selectedRoomId.equals(progress.roomId()))
+        {
+            return;
+        }
+        String phase = progress.phase() == null ? "" : progress.phase();
+        boolean active = activeUploadId == null || activeUploadId.equals(progress.uploadId());
+        switch (phase)
+        {
+            case "done" ->
+            {
+                if (active)
+                {
+                    clearUploadProgress();
+                }
+                setNotice("Attachment sent");
+            }
+            case "failed" ->
+            {
+                if (active)
+                {
+                    clearUploadProgress();
+                }
+                String message = progress.message();
+                setNotice(message == null || message.isBlank()
+                    ? "Attachment failed" : "Attachment failed: " + message);
+            }
+            case "cancelled" ->
+            {
+                if (active)
+                {
+                    clearUploadProgress();
+                }
+                setNotice("Attachment cancelled");
+            }
+            default -> showUploadProgress(progress, phase);
+        }
+    }
+
+    private void showUploadProgress(AttachmentProgress progress, String phase)
+    {
+        activeUploadId = progress.uploadId();
+        int percent = Math.max(0, Math.min(100, progress.percent()));
+        String action = switch (phase)
+        {
+            case "queued" -> "Queued";
+            case "sending" -> "Sending";
+            case "retrying" -> "Retrying";
+            default -> "Uploading";
+        };
+        String name = progress.fileName();
+        if (name == null || name.isBlank())
+        {
+            name = "attachment";
+        }
+        if (name.length() > MAX_UPLOAD_NAME_CHARS)
+        {
+            name = name.substring(0, MAX_UPLOAD_NAME_CHARS - 3) + "…";
+        }
+        uploadLabel.setText(action + " " + name);
+        uploadProgress.setValue(percent);
+        uploadProgress.setString(percent + "%");
+        uploadPanel.setVisible(true);
+        uploadPanel.revalidate();
+        uploadPanel.repaint();
     }
 
     private void setNotice(String message)

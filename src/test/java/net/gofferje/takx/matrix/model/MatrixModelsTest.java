@@ -163,6 +163,30 @@ class MatrixModelsTest
     }
 
     @Test
+    void attachmentProgressParsesStreamedFields() throws Exception
+    {
+        AttachmentProgress progress = mapper.readValue("""
+            {
+              "uploadId": "0123456789abcdef0123456789abcdef",
+              "roomId": "!room:gofferje.net",
+              "fileName": "photo.png",
+              "phase": "uploading",
+              "current": 512,
+              "total": 1024,
+              "percent": 50,
+              "message": "retrying",
+              "sequence": 7
+            }
+            """, AttachmentProgress.class);
+        assertThat(progress.uploadId()).isEqualTo("0123456789abcdef0123456789abcdef");
+        assertThat(progress.phase()).isEqualTo("uploading");
+        assertThat(progress.current()).isEqualTo(512);
+        assertThat(progress.total()).isEqualTo(1024);
+        assertThat(progress.percent()).isEqualTo(50);
+        assertThat(progress.message()).isEqualTo("retrying");
+    }
+
+    @Test
     void sessionStatusParsesLockedAccount() throws Exception
     {
         SessionStatus status = mapper.readValue("""

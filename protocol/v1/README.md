@@ -7,8 +7,12 @@ wire-format changes. They are documentation and regression fixtures, not generat
 
 Limits:
 
-- Request frames: 60 KiB in Java, 64 KiB in Rust. Responses are capped at 2 MiB by the Java
-  reader; timeline payloads still keep text and formatted HTML to 16,000 characters each.
+- Request frames: 60 KiB in Java, 64 KiB in Rust. Responses and streamed notification frames are
+  capped at 2 MiB by the Java reader; timeline payloads still keep text and formatted HTML to
+  16,000 characters each.
+- Notifications (`event.status`, `event.rooms`, `event.timeline`, `event.security`,
+  `event.liveLocations`, `event.attachment`) have no JSON-RPC `id` and carry a monotonic `sequence`
+  in `params`. `notification.schema.json` and `attachment-progress.schema.json` document them.
 - Raw Matrix HTML is never rendered by Swing. The sidecar returns the Ruma-sanitized
   `formattedBody` and the plugin renders only a whitelisted subset (bold, italic, underline,
   strike-through, code/pre, simple block/list line breaks, and http/https/mailto links).
