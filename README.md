@@ -1,13 +1,97 @@
 # TAKX Matrix Plugin
 
-A dedicated Matrix workspace for [TAKX](https://www.tak.gov/), implemented as a Java 17 app plugin
-with a Rust sidecar based on the Matrix Rust SDK.
+Matrix secure chat inside [TAKX](https://www.tak.gov/), implemented as a Java 17 app plugin with a
+Rust sidecar based on the Matrix Rust SDK.
 
-**Status:** early development (0.1.0). The encrypted chat slice, attachments, E2EE
-verification/recovery, interface modes, and optional OpenDefence compatibility features are
-implemented; this is not yet a complete Matrix client.
+**Status:** early development (0.1.0). Encrypted chat, attachments, E2EE
+verification/recovery, interface modes and optional OpenDefence compatibility are implemented;
+this is not yet a complete Matrix client.
 
-## Currently implemented
+## Features at a glance
+
+- **Secure Matrix chat inside TAKX** — a dedicated Matrix workspace, separate from TAKX
+  chat/GeoChat, with encrypted rooms, direct messages, invites, reactions and attachments.
+- **Sign in with your existing Matrix account** — password or browser OAuth (MAS); the session is
+  restored on launch and protected by the OS credential store. Raw passwords are never saved.
+- **End-to-end encryption by default** — device verification (SAS emoji), recovery-key restore and
+  one-time recovery-key setup are built in.
+- **Two ways to work** — Element-style combined room list and chat, or TAKX-style dockable chat
+  panels alongside the map, with open rooms and window positions restored.
+- **Attachments and shared content** — send images and files (up to 50 MiB) with previews,
+  captions and Save/Open actions; safely render formatted Matrix messages and clickable links.
+- **Notifications** — optional TAKX notification for new messages in other rooms.
+- **Optional OpenDefence map sharing (off by default)** — compatible with the OpenDefence Matrix
+  ATAK plugin for exchanging map items (CoT) and locations with users on the same homeserver.
+- **No server-side component** — works with any standard Matrix homeserver; no server plugin,
+  bridge, bot or TAK Server change is required.
+- **Linux and Windows** x86_64 desktop builds.
+
+> **Security note:** Matrix is an external communication channel. OpenDefence map/position sharing
+> and ordinary chat can carry tactical or sensitive data out of the TAK ecosystem. Read
+> [OpenDefence compatibility and data-egress risk](#opendefence-compatibility-and-data-egress-risk)
+> before enabling these features.
+
+## OpenDefence compatibility and data-egress risk
+
+The plugin can interoperate with the
+[OpenDefence Matrix ATAK plugin](https://github.com/pvarki/atak-kotlin-opendefence-matrix-plugin)
+(ODMatrix). Compatibility is **off by default** and controlled in the Matrix Settings dialog
+(Off, Receive only, Send only, Send and receive), with a separate **safety override** switch (off
+by default) that allows OpenDefence features with members on other Matrix servers.
+
+### Matrix extensions used
+
+All extensions travel as extra fields in ordinary Matrix message content (inside the encrypted
+payload in encrypted rooms) and can be ignored by other Matrix clients:
+
+- **`fi.opendefence.cot`** — CoT XML attached to an `m.location` message to share a map item
+  (points, routes, drawings) from TAKX to another ODMatrix-compatible client and back.
+- **`fi.opendefence.location`** — `{geo_uri, ts}` object attached to ordinary text/attachment
+  messages to carry the sender's position; TAKX also displays a coordinate chip for incoming
+  located messages.
+- **Matrix live locations (MSC3489)** — standard Matrix live-location shares observed through the
+  Rust SDK and shown as temporary map markers under the OpenDefence policy (not a custom OD
+  extension, but part of the same compatibility feature set).
+
+### Nothing is needed server-side
+
+No homeserver module, application service, bot, bridge, custom endpoint, or TAK Server
+configuration is required. The extension data is ordinary Matrix event content; any standard
+Matrix homeserver (Synapse, etc.) relays and stores it opaquely, and normal Matrix E2EE protects
+it in encrypted rooms. Peers simply need an OpenDefence-aware client, such as the OpenDefence
+Matrix ATAK plugin listed above.
+
+### Potential unauthorized data egress and mitigations
+
+Matrix is designed for communication beyond a single TAK deployment. Once chat or OpenDefence
+compatibility is enabled, users can intentionally or accidentally move TAKX map items, positions,
+tactical text, attachments and metadata off the TAK Server boundary — for example into rooms with
+external members, federated servers, or copied/exported media. E2EE protects message content in
+transit but does not prevent an authorized room member from sharing or screenshotting it, and
+homeserver metadata (room membership, senders, timestamps, sizes) is still visible to the server
+operator. Treat this as a **potential unauthorized data-egress vector** and apply controls such as:
+
+- **Keep OpenDefence compatibility Off** unless it is explicitly needed; if needed, grant the
+  minimum mode (Receive only or Send only) and keep the cross-server **safety override** off so
+  map items, location metadata and live locations are only accepted/sent within your own
+  homeserver.
+- **Disable Matrix federation on the server** (or restrict it to a tight allow-list of trusted
+  internal domains). A non-federated, private homeserver keeps messages, rooms and extension data
+  inside your infrastructure; block outbound federation at the homeserver or network firewall if
+  federation is not required.
+- **Control membership and discovery**: restrict registration/invites to vetted accounts, avoid
+  public rooms and the public room directory, audit room membership, and remove external or
+  unnecessary participants.
+- **Apply network egress controls** on endpoints and the homeserver (allow only approved Matrix
+  endpoints, monitor or block unexpected egress) and use endpoint DLP/monitoring where tactical
+  data must not leave the enclave.
+- **Use a dedicated operational homeserver** rather than a public/shared Matrix service, and
+  define retention, logging and acceptable-use policies for Matrix rooms.
+- **Rely on the built-in guard rails**: outbound map sharing is user-initiated and only for
+  eligible selected objects; inbound and live-location items are never imported automatically and
+  only reach TAKX's internal map display, never TAK Server.
+
+## Detailed features
 
 - Dedicated Swing Matrix workspace inside TAKX, separate from native TAKX chat/GeoChat, with
   Element-style combined and TAKX-style room-list/dockable-chat interface modes
@@ -57,13 +141,10 @@ implemented; this is not yet a complete Matrix client.
   emoji/decimals graphics, incoming request accept/decline, recovery-key restore, and one-time
   recovery-key setup display; verification is hidden once the device is verified and cross-signing
   is ready
-- OpenDefence/ODMatrix features are **off by default** and controlled in the Matrix Settings
-  dialog; choosing Receive only, Send only, or Send and receive enables the corresponding map-item,
-  location-metadata, and live-location features
-- TAKX map-object context/radial menu action **Send via Matrix** with the plugin icon: shares an eligible user-selected
-  object to a chosen joined Matrix room as an `m.location` message with the CoT XML in
-  `fi.opendefence.cot` (ODMatrix-compatible), enforcing outbound type/size/position/own-marker/
-  contact rules and never forwarding to TAK Server
+- TAKX map-object context/radial menu action **Send via Matrix** with the plugin icon: shares an
+  eligible user-selected object to a chosen joined Matrix room as an `m.location` message with the
+  CoT XML in `fi.opendefence.cot` (ODMatrix-compatible), enforcing outbound
+  type/size/position/own-marker/contact rules and never forwarding to TAK Server
 - Inbound ODMatrix map items: `m.location` messages carrying `fi.opendefence.cot` show a
   “Matrix map item” card with an explicit **On map** button (or **Show on map** for your own
   shared item). Import is never automatic; on tap it validates the same homeserver, CoT
@@ -84,7 +165,7 @@ implemented; this is not yet a complete Matrix client.
   executable artifacts); Gradle assembles platform-specific plugin release archives
 - Unsigned CIV TAKX plugin jars (signing is not currently required for CIV plugins)
 
-## Releases
+## Releases and installation
 
 Platform-specific release archives are published on
 [GitHub Releases](https://github.com/sgofferj/takx-plugin-matrix/releases):
@@ -97,73 +178,11 @@ native sidecar (`native/linux-x86_64/takx-matrixd` or
 `native/windows-x86_64/takx-matrixd.exe`). Extract the jar into the TAKX `plugins` directory and
 restart TAKX. Linux and Windows release jars are unsigned CIV builds.
 
-## Planned next
+## Development
 
-- Attachment hardening (large/malicious media fixtures, transfer progress/cancel)
-- Dependency/SBOM checks, automated CI assembly of full plugin archives, and clean-VM smoke tests
-- Streamed sidecar events instead of UI polling and request cancellation
-- Legacy Matrix SSO fallback (native MAS OAuth is implemented)
-- Live end-to-end OAuth and verification/recovery testing against designated test accounts
-- Later ODMatrix compatibility: optional KML/KMZ/GPX overlay import, calls and polls (out of the
-  current compatibility scope)
-
-## Build and local install
-
-Requirements: JDK 17, the offline TAKX SDK/install at `/opt/TAKX` (override with
-`-PtakxInstallDir=<path>`), and Rust toolchain `1.101.0` (installed automatically by `rustup` from
-`rust-toolchain.toml`).
-
-```bash
-./gradlew build
-./gradlew releaseArchive
-./gradlew install
-```
-
-`install` copies the plugin jar into `/opt/TAKX/plugins`. `releaseArchive` writes
-`build/dist/plugin.matrix-<version>-<target>.zip` containing only
-`plugin.matrix-<version>.jar`. The jar embeds only the sidecar executable built for the target
-platform.
-
-Build final release archives with `-Prelease -Pfinal`:
-
-```bash
-# Linux x86_64 (or the current Linux host architecture target)
-./gradlew -Prelease -Pfinal releaseArchive
-
-# Windows x86_64 archive assembled on Linux from the CI sidecar artifact
-./gradlew -Prelease -Pfinal -PreleaseTarget=windows-x86_64 \
-  -PsidecarBinary=/path/to/takx-matrixd.exe releaseArchive
-```
-
-Without `-PreleaseTarget`, the host target is used and Gradle builds the sidecar locally in
-release mode. Cross-target packaging requires `-PsidecarBinary=<path>` pointing to the matching
-sidecar executable built by the CI workflow (or on the target OS). `-Prelease` enables the
-release build profile and `-Pfinal` removes the `-SNAPSHOT` suffix from the version.
-
-Useful sidecar checks:
-
-```bash
-cd sidecar
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
-
-## Documentation
-
-- [IPC protocol](protocol/README.md)
-- [Protocol schemas and golden fixtures](protocol/v1/README.md)
-- Implementation notes and architecture details are documented inline in the source tree.
-
-## Development test environment
-
-The development deployment used for live checks is `gofferje.net` (not a code default):
-
-- Discovery: `https://gofferje.net/.well-known/matrix/client`
-- Homeserver: `https://matrix.gofferje.net/`
-- Authentication issuer: `https://mas.gofferje.net/`
-
-Use designated non-production accounts only. No credentials are stored in this repository.
+Build, test, release packaging and test-environment instructions are in
+[DEVELOPMENT.md](DEVELOPMENT.md). IPC documentation is in [protocol/README.md](protocol/README.md)
+and [protocol/v1/README.md](protocol/v1/README.md).
 
 ## Project
 
